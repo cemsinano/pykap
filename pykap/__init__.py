@@ -1,3 +1,6 @@
+"""pykap: Python wrapper for KAP, the Public Disclosure Platform of Borsa Istanbul."""
+from ._version import __version__
+from .exceptions import KAPRequestError
 from .bist import *
 from .investment_funds import *
 from .get_bist_companies import *

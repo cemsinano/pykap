@@ -1,24 +1,9 @@
 from __future__ import annotations
 
-from unittest.mock import patch, MagicMock
-
 import requests
 import pytest
 
 from pykap.get_disclosure_subjects import get_disclosure_subjects
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _make_response(json_data, status_code=200):
-    """Build a mock requests.Response-like object."""
-    mock = MagicMock()
-    mock.json.return_value = json_data
-    mock.status_code = status_code
-    mock.raise_for_status = MagicMock()
-    return mock
 
 
 _SAMPLE_FR_SUBJECTS = [
@@ -33,25 +18,19 @@ _SAMPLE_FR_SUBJECTS = [
 # Tests
 # ---------------------------------------------------------------------------
 
-def test_get_disclosure_subjects_returns_list():
+def test_get_disclosure_subjects_returns_list(kap, make_response):
     """Should return the raw list of subject dicts from the API."""
-    with patch(
-        "pykap.get_disclosure_subjects.requests.get",
-        return_value=_make_response(_SAMPLE_FR_SUBJECTS),
-    ):
-        result = get_disclosure_subjects("FR")
+    kap.request.return_value = make_response(_SAMPLE_FR_SUBJECTS)
+    result = get_disclosure_subjects("FR")
 
     assert isinstance(result, list)
     assert len(result) == 4
 
 
-def test_get_disclosure_subjects_correct_keys():
+def test_get_disclosure_subjects_correct_keys(kap, make_response):
     """Each returned dict should contain disclosureClass, subject, and subjectOid."""
-    with patch(
-        "pykap.get_disclosure_subjects.requests.get",
-        return_value=_make_response(_SAMPLE_FR_SUBJECTS),
-    ):
-        result = get_disclosure_subjects("FR")
+    kap.request.return_value = make_response(_SAMPLE_FR_SUBJECTS)
+    result = get_disclosure_subjects("FR")
 
     for item in result:
         assert "disclosureClass" in item
@@ -59,52 +38,41 @@ def test_get_disclosure_subjects_correct_keys():
         assert "subjectOid" in item
 
 
-def test_get_disclosure_subjects_default_class_is_fr():
+def test_get_disclosure_subjects_default_class_is_fr(kap, make_response):
     """Default disclosure_class argument should be 'FR'."""
-    with patch(
-        "pykap.get_disclosure_subjects.requests.get",
-        return_value=_make_response(_SAMPLE_FR_SUBJECTS),
-    ) as mock_get:
-        get_disclosure_subjects()
+    kap.request.return_value = make_response(_SAMPLE_FR_SUBJECTS)
+    get_disclosure_subjects()
 
-    call_url = mock_get.call_args[0][0]
+    call_url = kap.request.call_args[0][1]
     assert "/FR/IGS" in call_url
 
 
-def test_get_disclosure_subjects_calls_correct_url_for_oda():
+def test_get_disclosure_subjects_calls_correct_url_for_oda(kap, make_response):
     """Should construct the correct URL for the ODA class."""
-    with patch(
-        "pykap.get_disclosure_subjects.requests.get",
-        return_value=_make_response([]),
-    ) as mock_get:
-        get_disclosure_subjects("ODA")
+    kap.request.return_value = make_response([])
+    get_disclosure_subjects("ODA")
 
-    call_url = mock_get.call_args[0][0]
+    call_url = kap.request.call_args[0][1]
     assert "/ODA/IGS" in call_url
 
 
-def test_get_disclosure_subjects_invalid_class_raises_value_error():
+def test_get_disclosure_subjects_invalid_class_raises_value_error(kap, make_response):
     """An unknown class code should raise ValueError before any HTTP call is made."""
     with pytest.raises(ValueError, match="Invalid disclosure_class"):
         get_disclosure_subjects("INVALID")
+    kap.request.assert_not_called()
 
 
-def test_get_disclosure_subjects_all_valid_classes_accepted():
+def test_get_disclosure_subjects_all_valid_classes_accepted(kap, make_response):
     """All three documented valid class codes should be accepted without ValueError."""
     for cls in ("FR", "ODA", "DG"):
-        with patch(
-            "pykap.get_disclosure_subjects.requests.get",
-            return_value=_make_response([]),
-        ):
-            result = get_disclosure_subjects(cls)
+        kap.request.return_value = make_response([])
+        result = get_disclosure_subjects(cls)
         assert isinstance(result, list)
 
 
-def test_get_disclosure_subjects_network_failure_raises_connection_error():
+def test_get_disclosure_subjects_network_failure_raises_connection_error(kap, make_response):
     """A requests.RequestException should be re-raised as ConnectionError."""
-    with patch(
-        "pykap.get_disclosure_subjects.requests.get",
-        side_effect=requests.RequestException("connection refused"),
-    ):
-        with pytest.raises(ConnectionError, match="Failed to reach KAP disclosure subjects API"):
-            get_disclosure_subjects("FR")
+    kap.request.side_effect = requests.RequestException("connection refused")
+    with pytest.raises(ConnectionError, match="Failed to reach KAP disclosure subjects API"):
+        get_disclosure_subjects("FR")

@@ -1,5 +1,8 @@
 from __future__ import annotations
-import requests
+
+from . import _http
+
+__all__ = ["get_disclosure_subjects", "VALID_DISCLOSURE_CLASSES"]
 
 VALID_DISCLOSURE_CLASSES = {"FR", "ODA", "DG"}
 
@@ -14,7 +17,8 @@ def get_disclosure_subjects(disclosure_class: str = "FR") -> list[dict]:
         List of dicts with keys: disclosureClass, subject, subjectOid.
 
     Raises:
-        ConnectionError: If the KAP API cannot be reached.
+        KAPRequestError: If the KAP API cannot be reached (a subclass of
+            ``ConnectionError``).
         ValueError: If an invalid disclosure_class is provided.
     """
     if disclosure_class not in VALID_DISCLOSURE_CLASSES:
@@ -23,13 +27,8 @@ def get_disclosure_subjects(disclosure_class: str = "FR") -> list[dict]:
             f"Must be one of: {sorted(VALID_DISCLOSURE_CLASSES)}"
         )
 
-    try:
-        response = requests.get(
-            f"https://www.kap.org.tr/tr/api/disclosure/subjects/{disclosure_class}/IGS",
-            timeout=30,
-        )
-        response.raise_for_status()
-    except requests.RequestException as e:
-        raise ConnectionError(f"Failed to reach KAP disclosure subjects API: {e}")
-
+    response = _http.get(
+        f"/tr/api/disclosure/subjects/{disclosure_class}/IGS",
+        what="reach KAP disclosure subjects API",
+    )
     return response.json()

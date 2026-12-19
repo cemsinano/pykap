@@ -1,5 +1,8 @@
 from __future__ import annotations
-import requests
+
+from . import _http
+
+__all__ = ["search_companies"]
 
 
 def search_companies(query: str) -> list[dict]:
@@ -12,18 +15,14 @@ def search_companies(query: str) -> list[dict]:
         List of matching company dicts with keys: name, ticker, company_id.
 
     Raises:
-        ConnectionError: If the KAP API cannot be reached.
+        KAPRequestError: If the KAP API cannot be reached (a subclass of
+            ``ConnectionError``).
     """
-    try:
-        response = requests.post(
-            "https://www.kap.org.tr/tr/api/search/combined",
-            json={"keyword": query},
-            timeout=30,
-        )
-        response.raise_for_status()
-    except requests.RequestException as e:
-        raise ConnectionError(f"Failed to reach KAP search API: {e}")
-
+    response = _http.post(
+        "/tr/api/search/combined",
+        json={"keyword": query},
+        what="reach KAP search API",
+    )
     data = response.json()
 
     # The API returns a list of category objects; find the companyOrFunds category
