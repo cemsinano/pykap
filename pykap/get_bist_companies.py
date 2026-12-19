@@ -1,12 +1,43 @@
 from __future__ import annotations
 
 import io
-
-from bs4 import BeautifulSoup
-import requests
 import json
-import pandas as pd
 import pkgutil
+import re
+import warnings
+
+import pandas as pd
+from bs4 import BeautifulSoup
+
+from . import _http
+
+__all__ = ["get_bist_companies", "get_mkkMemberOid"]
+
+OUTPUT_FORMATS = ("pandas_df", "json", "dict")
+
+SUMMARY_PAGE_URL = _http.BASE_URL + "/tr/sirket-bilgileri/ozet/{company_id}"
+
+# Each company on the KAP listing page is a flat JSON object embedded in the
+# Next.js payload. Match the whole object and json-decode it, rather than
+# regex-matching individual fields: fields can be null (e.g. "cityName":null)
+# and a field-by-field regex silently drops those companies.
+_COMPANY_OBJECT_RE = re.compile(r'\{"mkkMemberOid":[^{}]*\}')
+
+
+def _check_output_format(output_format: str) -> None:
+    if output_format not in OUTPUT_FORMATS:
+        raise ValueError(
+            f"Invalid output_format {output_format!r}. Must be one of: {', '.join(OUTPUT_FORMATS)}"
+        )
+
+
+def _format(companies: list[dict], output_format: str) -> pd.DataFrame | str | list:
+    if output_format == "dict":
+        return companies
+    as_json = json.dumps(companies, ensure_ascii=False, indent=4)
+    if output_format == "json":
+        return as_json
+    return pd.read_json(io.StringIO(as_json))
 
 
 def get_bist_companies(online: bool = False, output_format: str = 'pandas_df', **kwargs) -> pd.DataFrame | str | list:
@@ -29,118 +60,111 @@ def get_bist_companies(online: bool = False, output_format: str = 'pandas_df', *
             :func:`_get_bist_companies` when ``online=True``.
 
     Returns:
-        Company data in the format specified by ``output_format``.
+        Company data in the format specified by ``output_format``. Each
+        company has the keys ``ticker``, ``name``, ``summary_page``,
+        ``city``, ``auditor`` and ``company_id``.
+
+    Raises:
+        ValueError: If ``output_format`` is not one of the accepted values.
+        KAPRequestError: If ``online=True`` and KAP cannot be reached.
     """
-    if(online==False):
-        bist_list = pkgutil.get_data(__name__, "data/bist_companies_general.json")
-        if(output_format=='pandas_df'):
-            return pd.read_json(io.StringIO(bist_list.decode('utf-8')))
-        else:
-            data = json.loads(bist_list)
-            if(output_format=='dict'):
-                return data
-            elif(output_format=='json'):
-                return json.dumps(data, ensure_ascii=False, indent=4)
-    elif(online==True):
+    _check_output_format(output_format)
+    if online:
         return _get_bist_companies(output_format=output_format, **kwargs)
+    raw = pkgutil.get_data(__name__, "data/bist_companies_general.json")
+    if output_format == "pandas_df":
+        return pd.read_json(io.StringIO(raw.decode("utf-8")))
+    return _format(json.loads(raw), output_format)
+
+
+def _parse_company_list(html: str) -> list[dict]:
+    """Extract companies from the HTML of KAP's ``/tr/bist-sirketler`` page.
+
+    A company with several share classes (``"stockCode": "SEK, SKBNK"``)
+    yields one entry per ticker, all sharing the same ``company_id``.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    scripts = [s.string for s in soup.find_all("script") if s.string]
+    if not scripts:
+        raise ValueError("Could not find company data in KAP page. The site structure may have changed.")
+    raw_js = max(scripts, key=len)
+
+    match = re.search(r'self\.__next_f\.push\(\[1,(".*")\]\)\s*$', raw_js, re.DOTALL)
+    if not match:
+        raise ValueError("Could not find company data in KAP page. The site structure may have changed.")
+    content = json.loads(match.group(1))
+
+    companies = []
+    seen: set[str] = set()
+    for m in _COMPANY_OBJECT_RE.finditer(content):
+        try:
+            item = json.loads(m.group(0))
+        except ValueError:
+            continue
+        company_id = item.get("mkkMemberOid")
+        for ticker in (t.strip() for t in (item.get("stockCode") or "").split(",")):
+            if not ticker or ticker in seen:
+                continue
+            seen.add(ticker)
+            companies.append({
+                "ticker": ticker,
+                "name": item.get("kapMemberTitle"),
+                "summary_page": SUMMARY_PAGE_URL.format(company_id=company_id),
+                "city": item.get("cityName"),
+                "auditor": item.get("relatedMemberTitle"),
+                "company_id": company_id,
+            })
+
+    if not companies:
+        raise ValueError("Could not find company data in KAP page. The site structure may have changed.")
+    companies.sort(key=lambda c: c["ticker"])
+    return companies
 
 
 def _get_bist_companies(
     output_format: str = 'pandas_df',
     local_jsoncopy: bool = False,
-) -> pd.DataFrame | str | list | None:
+) -> pd.DataFrame | str | list:
     """Scrape the live BIST company list from KAP.
 
-    Fetches the KAP BIST companies page and extracts company data (including
-    ``company_id``) from the embedded Next.js server-side data.  Returns
-    results in the requested format and optionally writes a local JSON copy.
-
     Args:
-        output_format: Controls the return type.  Accepted values:
-
-            - ``'pandas_df'`` — returns a :class:`pandas.DataFrame` (default)
-            - ``'json'`` — returns a JSON-formatted string
-            - ``'dict'`` — returns a plain Python list of dicts
-        local_jsoncopy: When ``True``, write the scraped data to
+        output_format: ``'pandas_df'`` (default), ``'json'`` or ``'dict'``.
+        local_jsoncopy: When ``True``, also write the scraped data to
             ``./bist_companies_general.json`` in the current working directory.
 
     Returns:
-        Company data in the format specified by ``output_format``, or ``None``
-        if ``output_format`` is not a recognised value.
+        Company data in the format specified by ``output_format``.
     """
-    import re as _re
-
-    try:
-        r = requests.get('https://www.kap.org.tr/tr/bist-sirketler', timeout=30)
-        r.raise_for_status()
-    except requests.RequestException as e:
-        raise ConnectionError(f"Failed to fetch BIST company list from KAP: {e}")
-
-    soup = BeautifulSoup(r.text, 'html5lib')
-    scripts = soup.find_all('script')
-    big_script = max(scripts, key=lambda s: len(s.string or ''))
-    raw_js = big_script.string or ''
-
-    match = _re.search(r'self\.__next_f\.push\(\[1,(\".*\")\]\)\s*$', raw_js, _re.DOTALL)
-    if not match:
-        raise ValueError("Could not find company data in KAP page. The site structure may have changed.")
-
-    content = json.loads(match.group(1))
-
-    pattern = _re.compile(
-        r'"mkkMemberOid":"([^"]+)","kapMemberTitle":"([^"]+)",'
-        r'"relatedMemberTitle":"([^"]+)","stockCode":"([^"]+)","cityName":"([^"]+)"'
-    )
-
-    companies = []
-    seen: set = set()
-    for m in pattern.finditer(content):
-        company_id, name, auditor, stock_codes, city = m.groups()
-        for ticker in [t.strip() for t in stock_codes.split(',')]:
-            if ticker and ticker not in seen:
-                seen.add(ticker)
-                companies.append({
-                    'ticker': ticker,
-                    'name': name,
-                    'summary_page': f'https://www.kap.org.tr/tr/sirket/{ticker}',
-                    'city': city,
-                    'auditor': auditor,
-                    'company_id': company_id,
-                })
-
-    companies.sort(key=lambda c: c['ticker'])
-    companies_json = json.dumps(companies, indent=4, ensure_ascii=False)
+    _check_output_format(output_format)
+    html = _http.get("/tr/bist-sirketler", what="fetch BIST company list from KAP").text
+    companies = _parse_company_list(html)
 
     if local_jsoncopy:
-        with open('./bist_companies_general.json', 'w', encoding='utf-8') as f:
+        with open("./bist_companies_general.json", "w", encoding="utf-8") as f:
             json.dump(companies, f, ensure_ascii=False, indent=4)
 
-    if output_format == 'pandas_df':
-        return pd.read_json(io.StringIO(companies_json))
-    elif output_format == 'json':
-        return companies_json
-    elif output_format == 'dict':
-        return companies
+    return _format(companies, output_format)
 
 
 def get_mkkMemberOid(surl: str) -> str:
-    """Fetch the MKK member OID (company_id) from the company's KAP summary page.
+    """Deprecated: ``company_id`` is now included in every company record.
 
-    Args:
-        surl: Full URL of the company's KAP summary page.
-
-    Returns:
-        The MKK member OID string extracted from the company logo ``src``
-        attribute on the summary page.
+    Fetch the MKK member OID (company_id) from a company's KAP summary page.
+    Kept for backwards compatibility; use
+    ``pykap.get_general_info(ticker)['company_id']`` instead.
     """
-    try:
-        g = requests.get(url=surl, timeout=30)
-        g.raise_for_status()
-    except requests.RequestException as e:
-        raise ConnectionError(f"Failed to fetch company summary page at {surl}: {e}")
-    soup = BeautifulSoup(g.text, 'html5lib')
-    logo = soup.select('img.comp-logo')
-    if not logo:
-        raise ValueError(f"Could not find company logo/ID at {surl}")
-    cid = logo[0]['src'].split('/')[-1]
-    return cid
+    warnings.warn(
+        "get_mkkMemberOid is deprecated and will be removed in a future release; "
+        "use pykap.get_general_info(ticker)['company_id'] instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    # Summary pages are now addressed by the OID itself.
+    m = re.search(r"/ozet/([0-9A-Fa-f]{32})(?:[/?#]|$)", surl)
+    if m:
+        return m.group(1)
+    html = _http.get(surl, what=f"fetch company summary page at {surl}").text
+    m = re.search(r'"mkkMemberOid":"([0-9A-Fa-f]{32})"', html.replace('\\"', '"'))
+    if not m:
+        raise ValueError(f"Could not find company ID at {surl}")
+    return m.group(1)

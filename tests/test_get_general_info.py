@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import patch, call
+from unittest.mock import patch
 
 from pykap.get_general_info import get_general_info
 
@@ -45,3 +45,9 @@ def test_get_general_info_passes_online_flag():
     with patch('pykap.get_general_info.get_bist_companies', return_value=MOCK_COMPANIES) as mock_gbc:
         get_general_info('THYAO', online=True)
     mock_gbc.assert_called_once_with(online=True, output_format='dict')
+
+
+def test_get_general_info_is_case_insensitive():
+    """Lower-case or padded tickers should still be found."""
+    with patch('pykap.get_general_info.get_bist_companies', return_value=MOCK_COMPANIES):
+        assert get_general_info(' thyao ')['ticker'] == 'THYAO'
