@@ -1,0 +1,67 @@
+# Changelog
+
+## 0.3.0 — 2026-12-19
+
+KAP rebuilt parts of its website in 2026, which broke several pykap features.
+This release fixes them against the current site.
+
+### Fixed
+- `BISTCompany.get_financial_reports()` returned `results: None` for every
+  period: the announcement page no longer has the `<h1>` the parser looked for.
+  The parser now reads the financial tables directly, using the raw values
+  KAP embeds instead of re-parsing Turkish number formatting.
+- `BISTCompany.save_operating_review()` failed with "No PDF attachment found":
+  attachment links changed. It now also unwraps the Java serialization header
+  that KAP's download endpoint puts in front of every file; without this the
+  saved PDFs would be corrupt.
+- `BISTCompany.get_historical_disclosure_list()` failed with an opaque
+  "500 Server Error" for ranges over 365 days. KAP limits queries to 365 days;
+  longer ranges are now split into several requests and merged.
+- Its default dates were computed once at import time, so a long-running
+  process kept using a stale window. They are now computed on every call.
+- `get_bist_companies(online=True)` silently dropped every company with an
+  empty field on KAP (e.g. AEFES, SKBNK). Companies are now parsed as JSON.
+- `summary_page` links pointed at a URL KAP no longer serves (404). They now
+  use `https://www.kap.org.tr/tr/sirket-bilgileri/ozet/<company_id>`.
+- The wheel installed a stray top-level `tests` package into site-packages.
+
+### Added
+- `fromdate` / `todate` on `get_financial_reports()` and `save_operating_review()`.
+- `output_dir` on `save_operating_review()`, which now returns what it saved.
+- `subject` accepts any subject OID, a list of OIDs, the aliases
+  `"financial report"` / `"operating review"`, or `None` for all subjects.
+  Dates may be given as `'YYYY-MM-DD'` strings or `datetime`s.
+- `pykap.KAPRequestError` (subclass of `ConnectionError`, so existing
+  `except ConnectionError` code still works), including KAP's error message.
+- `pykap.__version__`.
+- Shared HTTP session with connection reuse, a pykap User-Agent and retries on
+  transient errors (429/502/503/504).
+- `pytest --live` smoke tests against the real KAP site.
+- GitHub Actions: tests on Python 3.9–3.14 for every pull request, a weekly
+  live check against KAP that opens an issue on failure, and publishing to
+  PyPI when a version tag is pushed.
+- `scripts/refresh_company_data.py` to refresh the bundled company list.
+
+### Changed
+- Bundled company list refreshed: 759 → 803 companies.
+- Tickers are case-insensitive (`BISTCompany('thyao')` works).
+- `get_bist_companies()` raises `ValueError` for an unknown `output_format`
+  instead of returning `None`.
+- `get_financial_reports()` keeps the newest filing when a period was filed
+  more than once (e.g. a correction); it previously kept the oldest.
+- `save_operating_review()` logs a warning and continues when an announcement
+  has no PDF, instead of aborting the whole download. It logs via `logging`
+  instead of printing.
+- `html5lib` is no longer a dependency.
+- Requires Python 3.9 or newer (3.8 reached end of life in 2024).
+- `pykap` no longer re-exports `requests`, `pandas`, `json` etc. at top level.
+
+### Deprecated
+- `get_mkkMemberOid()`: every company record already includes `company_id`.
+
+## 0.2.0
+- `search_companies()`, `get_disclosure_subjects()`, `BISTCompany.get_disclosures()`.
+- Fixed KAP API endpoints that had moved.
+
+## 0.1.0
+- Error handling, type hints, tests, refreshed data, `pyproject.toml` packaging.
