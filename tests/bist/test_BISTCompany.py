@@ -1,15 +1,26 @@
 from __future__ import annotations
 
-import json
-import pytest
-from unittest.mock import patch, MagicMock
+from datetime import date, datetime
+from unittest.mock import patch
 
-from pykap.bist.BISTCompany import BISTCompany
+import struct
+
+import pytest
+
+from pykap.bist.BISTCompany import (
+    BISTCompany,
+    FINANCIAL_REPORT_SUBJECT,
+    OPERATING_REVIEW_SUBJECT,
+    _date_windows,
+    _find_pdf_attachment,
+    _parse_financial_statement,
+    _unwrap_java_byte_array,
+)
 
 MOCK_GENERAL_INFO = {
     'ticker': 'THYAO',
     'name': 'Türk Hava Yolları',
-    'summary_page': 'https://www.kap.org.tr/tr/sirket/123',
+    'summary_page': 'https://www.kap.org.tr/tr/sirket-bilgileri/ozet/abc123',
     'city': 'İstanbul',
     'auditor': 'KPMG',
     'company_id': 'abc123',
@@ -17,11 +28,14 @@ MOCK_GENERAL_INFO = {
 
 
 @pytest.fixture
-def thyao(request):
+def thyao():
     """Return a BISTCompany('THYAO') with get_general_info mocked out."""
     with patch('pykap.bist.BISTCompany.get_general_info', return_value=MOCK_GENERAL_INFO):
-        company = BISTCompany('THYAO')
-    return company
+        return BISTCompany('THYAO')
+
+
+def _sent_json(kap, call_no=0):
+    return kap.request.call_args_list[call_no].kwargs['json']
 
 
 # ---------------------------------------------------------------------------
@@ -35,11 +49,17 @@ def test_init_sets_attributes():
 
     assert company.ticker == 'THYAO'
     assert company.name == 'Türk Hava Yolları'
-    assert company.summary_page == 'https://www.kap.org.tr/tr/sirket/123'
+    assert company.summary_page == MOCK_GENERAL_INFO['summary_page']
     assert company.city == 'İstanbul'
     assert company.auditor == 'KPMG'
     assert company.company_id == 'abc123'
     assert company.financial_reports == {}
+    assert repr(company) == "BISTCompany('THYAO')"
+
+
+def test_init_normalises_ticker_case():
+    with patch('pykap.bist.BISTCompany.get_general_info', return_value=MOCK_GENERAL_INFO):
+        assert BISTCompany('thyao').ticker == 'THYAO'
 
 
 def test_init_raises_for_unknown_ticker():
@@ -53,28 +73,19 @@ def test_init_raises_for_unknown_ticker():
 # get_expected_disclosure_list
 # ---------------------------------------------------------------------------
 
-def test_get_expected_disclosure_list(thyao):
-    """Should POST to the new KAP expected-disclosure-inquiry endpoint and return a sliced list."""
-    mock_payload = [
-        {'kapTitle': 'TEST', 'ruleTypeTerm': '3 Aylık', 'startDate': '01.04.2026', 'endDate': '11.05.2026', 'subject': 'Finansal Rapor', 'year': 2026},
-        {'kapTitle': 'TEST', 'ruleTypeTerm': 'Yıllık', 'startDate': '01.01.2026', 'endDate': '01.04.2026', 'subject': 'Finansal Rapor', 'year': 2025},
-        {'kapTitle': 'TEST', 'ruleTypeTerm': '9 Aylık', 'startDate': '01.10.2025', 'endDate': '01.01.2026', 'subject': 'Finansal Rapor', 'year': 2025},
-        {'kapTitle': 'TEST', 'ruleTypeTerm': '6 Aylık', 'startDate': '01.07.2025', 'endDate': '01.10.2025', 'subject': 'Finansal Rapor', 'year': 2025},
-        {'kapTitle': 'TEST', 'ruleTypeTerm': '3 Aylık', 'startDate': '01.04.2025', 'endDate': '01.07.2025', 'subject': 'Finansal Rapor', 'year': 2025},
-    ]
-    mock_response = MagicMock()
-    mock_response.text = json.dumps(mock_payload)
-    mock_response.raise_for_status = MagicMock()
+def test_get_expected_disclosure_list(thyao, kap, make_response):
+    """Should POST to the expected-disclosure-inquiry endpoint and return a sliced list."""
+    payload = [{'kapTitle': 'TEST', 'ruleTypeTerm': t, 'year': 2025} for t in
+               ('3 Aylık', 'Yıllık', '9 Aylık', '6 Aylık', '3 Aylık')]
+    kap.request.return_value = make_response(payload)
 
-    with patch('pykap.bist.BISTCompany.requests.post', return_value=mock_response) as mock_post:
-        result = thyao.get_expected_disclosure_list(count=3)
+    result = thyao.get_expected_disclosure_list(count=3)
 
-    mock_post.assert_called_once()
-    call_kwargs = mock_post.call_args
-    assert 'expected-disclosure-inquiry/company' in call_kwargs.kwargs['url']
-    assert call_kwargs.kwargs['json']['mkkMemberOidList'] == ['abc123']
-    assert 'count' not in call_kwargs.kwargs['json']
-    assert isinstance(result, list)
+    kap.request.assert_called_once()
+    method, url = kap.request.call_args[0]
+    assert method == 'POST'
+    assert url.endswith('/tr/api/expected-disclosure-inquiry/company')
+    assert _sent_json(kap) == {'mkkMemberOidList': ['abc123']}
     assert len(result) == 3
     assert result[0]['kapTitle'] == 'TEST'
 
@@ -83,24 +94,102 @@ def test_get_expected_disclosure_list(thyao):
 # get_historical_disclosure_list
 # ---------------------------------------------------------------------------
 
-def test_get_historical_disclosure_list(thyao):
-    """Should POST to the new disclosure/members/byCriteria endpoint and return a list."""
-    mock_payload = [{'disclosureIndex': 99, 'year': 2023, 'ruleType': 'Yıllık'}]
-    mock_response = MagicMock()
-    mock_response.text = json.dumps(mock_payload)
-    mock_response.raise_for_status = MagicMock()
+def test_get_historical_disclosure_list(thyao, kap, make_response):
+    """Should POST to disclosure/members/byCriteria and return a list."""
+    kap.request.return_value = make_response([{'disclosureIndex': 99, 'year': 2023, 'ruleType': 'Yıllık'}])
 
-    with patch('pykap.bist.BISTCompany.requests.post', return_value=mock_response) as mock_post:
-        result = thyao.get_historical_disclosure_list()
+    result = thyao.get_historical_disclosure_list(fromdate=date(2023, 1, 1), todate=date(2023, 12, 31))
 
-    mock_post.assert_called_once()
-    call_kwargs = mock_post.call_args
-    assert 'disclosure/members/byCriteria' in call_kwargs.kwargs['url']
-    assert call_kwargs.kwargs['json']['mkkMemberOidList'] == ['abc123']
-    assert call_kwargs.kwargs['json']['fromSrc'] is False
-    assert 'disclosureIndexList' in call_kwargs.kwargs['json']
-    assert isinstance(result, list)
-    assert result[0]['disclosureIndex'] == 99
+    kap.request.assert_called_once()
+    assert kap.request.call_args[0][1].endswith('/tr/api/disclosure/members/byCriteria')
+    body = _sent_json(kap)
+    assert body['mkkMemberOidList'] == ['abc123']
+    assert body['fromDate'] == '2023-01-01'
+    assert body['toDate'] == '2023-12-31'
+    assert body['subjectList'] == [FINANCIAL_REPORT_SUBJECT]
+    assert body['disclosureClass'] == 'FR'
+    assert body['fromSrc'] is False
+    assert result == [{'disclosureIndex': 99, 'year': 2023, 'ruleType': 'Yıllık'}]
+
+
+def test_default_window_is_last_365_days_evaluated_per_call(thyao, kap, make_response):
+    """Defaults must be computed at call time, not frozen at import time."""
+    kap.request.return_value = make_response([])
+    with patch('pykap.bist.BISTCompany.date') as mock_date:
+        mock_date.today.return_value = date(2030, 6, 15)
+        mock_date.fromisoformat = date.fromisoformat
+        thyao.get_historical_disclosure_list()
+    body = _sent_json(kap)
+    assert (body['fromDate'], body['toDate']) == ('2029-06-15', '2030-06-15')
+
+
+def test_long_range_is_split_into_365_day_windows(thyao, kap, make_response):
+    """KAP rejects windows > 365 days, so a 3-year range needs several requests."""
+    kap.request.side_effect = [
+        make_response([{'disclosureIndex': 3}, {'disclosureIndex': 2}]),
+        make_response([{'disclosureIndex': 2}, {'disclosureIndex': 1}]),  # 2 repeats: dedupe
+        make_response([]),
+    ]
+    result = thyao.get_historical_disclosure_list(fromdate='2022-01-01', todate='2024-12-31')
+
+    windows = [(_sent_json(kap, i)['fromDate'], _sent_json(kap, i)['toDate']) for i in range(3)]
+    # Each window spans the maximum KAP accepts (end - start == 365 days).
+    assert windows == [
+        ('2024-01-01', '2024-12-31'),
+        ('2022-12-31', '2023-12-31'),
+        ('2022-01-01', '2022-12-30'),
+    ]
+    assert [d['disclosureIndex'] for d in result] == [3, 2, 1]
+
+
+def test_date_windows_cover_range_without_gaps():
+    start, end = date(2019, 3, 7), date(2026, 12, 19)
+    windows = list(_date_windows(start, end))
+    assert windows[0][1] == end and windows[-1][0] == start
+    for (s, e) in windows:
+        assert 0 <= (e - s).days <= 365
+    for newer, older in zip(windows, windows[1:]):
+        assert (newer[0] - older[1]).days == 1
+
+
+@pytest.mark.parametrize("subject, expected", [
+    ("operating review", [OPERATING_REVIEW_SUBJECT]),
+    ("Financial Report", [FINANCIAL_REPORT_SUBJECT]),
+    ("8aca490d502dd03b01502deede79010a", ["8aca490d502dd03b01502deede79010a"]),
+    (["operating review", FINANCIAL_REPORT_SUBJECT], [OPERATING_REVIEW_SUBJECT, FINANCIAL_REPORT_SUBJECT]),
+    (None, []),
+])
+def test_subject_accepts_aliases_oids_lists_and_none(thyao, kap, make_response, subject, expected):
+    kap.request.return_value = make_response([])
+    thyao.get_historical_disclosure_list(subject=subject)
+    assert _sent_json(kap)['subjectList'] == expected
+
+
+@pytest.mark.parametrize("kwargs, error", [
+    ({'subject': 'annual report'}, "Invalid subject"),
+    ({'fromdate': '2024-02-01', 'todate': '2024-01-01'}, "after todate"),
+    ({'fromdate': '01.02.2024'}, "YYYY-MM-DD"),
+])
+def test_invalid_arguments_raise_before_any_request(thyao, kap, kwargs, error):
+    with pytest.raises(ValueError, match=error):
+        thyao.get_historical_disclosure_list(**kwargs)
+    kap.request.assert_not_called()
+
+
+def test_accepts_datetime_arguments(thyao, kap, make_response):
+    kap.request.return_value = make_response([])
+    thyao.get_historical_disclosure_list(fromdate=datetime(2024, 1, 1, 9, 30), todate=datetime(2024, 6, 1))
+    assert _sent_json(kap)['fromDate'] == '2024-01-01'
+
+
+def test_kap_error_message_is_surfaced(thyao, kap, make_response):
+    """When KAP rejects a query, its own error text should reach the user."""
+    import requests
+    bad = make_response({"success": False, "errorMessage": "HTTP 400 - "})
+    bad.raise_for_status.side_effect = requests.HTTPError("500 Server Error")
+    kap.request.return_value = bad
+    with pytest.raises(ConnectionError, match="KAP says: HTTP 400"):
+        thyao.get_historical_disclosure_list()
 
 
 # ---------------------------------------------------------------------------
@@ -109,19 +198,200 @@ def test_get_historical_disclosure_list(thyao):
 
 def test_get_financial_reports(thyao):
     """Should build a dict keyed by period using disclosure list and _get_announcement."""
-    minimal_disclosures = [
-        {'disclosureIndex': 42, 'year': 2023, 'ruleType': 'Yıllık'},
+    disclosures = [{'disclosureIndex': 42, 'year': 2023, 'ruleType': 'Yıllık'}]
+    data = {'Nakit': 1000.0, 'Borç': 500.0}
+
+    with patch.object(thyao, 'get_historical_disclosure_list', return_value=disclosures) as hist, \
+            patch.object(thyao, '_get_announcement', return_value=data) as ann:
+        result = thyao.get_financial_reports(fromdate='2020-01-01')
+
+    assert hist.call_args.kwargs['fromdate'] == '2020-01-01'
+    ann.assert_called_once_with(42)
+    assert result == {'2023Yıllık': {'year': 2023, 'term': 'Yıllık', 'disc_ind': 42, 'results': data}}
+    assert thyao.financial_reports is result
+
+
+def test_get_financial_reports_keeps_newest_filing_per_period(thyao):
+    disclosures = [  # KAP returns newest first; 51 corrects 50
+        {'disclosureIndex': 51, 'year': 2023, 'ruleType': 'Yıllık'},
+        {'disclosureIndex': 50, 'year': 2023, 'ruleType': 'Yıllık'},
     ]
-    mock_financial_data = {'Nakit': 1000.0, 'Borç': 500.0}
-
-    with patch.object(thyao, 'get_historical_disclosure_list', return_value=minimal_disclosures), \
-            patch.object(thyao, '_get_announcement', return_value=mock_financial_data):
+    with patch.object(thyao, 'get_historical_disclosure_list', return_value=disclosures), \
+            patch.object(thyao, '_get_announcement', return_value={}) as ann:
         result = thyao.get_financial_reports()
+    assert result['2023Yıllık']['disc_ind'] == 51
+    ann.assert_called_once_with(51)
 
-    assert isinstance(result, dict)
-    assert '2023Yıllık' in result
-    period = result['2023Yıllık']
-    assert period['year'] == 2023
-    assert period['term'] == 'Yıllık'
-    assert period['disc_ind'] == 42
-    assert period['results'] == mock_financial_data
+
+# ---------------------------------------------------------------------------
+# Financial statement parsing (structure mirrors the live KAP pages, 2026)
+# ---------------------------------------------------------------------------
+
+def _row(role, label, current, prior="", enabled=True, raw=True):
+    def cell(value, col):
+        title = f' title="{value.replace(".", "")}"' if raw and value and value[0] != "(" else ""
+        return (f'<td class="taxonomy-context-value col-order-class-{col}"><div>'
+                f'<div class="gwt-Label taxonomy-label-field"{title}>{value}</div></div></td>')
+    state = "presentation-enabled" if enabled else "presentation-disabled"
+    return (
+        f'<tr class="general_role_{role}-row-1 data-input-row {state}">'
+        f'<td><div class="gwt-Label multi-language-content content-tr">{label}</div></td>'
+        f'<td><div class="gwt-Label multi-language-content content-en">{label} (EN)</div></td>'
+        f'{cell(current, 4)}{cell(prior, 5)}</tr>'
+    )
+
+
+FINANCIAL_PAGE = (
+    '<html><body><div class="text-xl"><div>Finansal Rapor</div></div>'
+    '<table class="financial-table tbl_general_role_210015"><tbody>'
+    + _row(210015, "Nakit ve Nakit Benzerleri", "85.290", "86.035")
+    + _row(210015, "Ticari Alacaklar", "229.277", "182.732")
+    + _row(210015, "Satılmaya Hazır Finansal Varlıklar", "", enabled=False)
+    + _row(210015, "Ticari Alacaklar", "1.000")
+    + _row(210015, "Boş Kalem", "")
+    + '</tbody></table><table class="financial-table tbl_general_role_310003"><tbody>'
+    + _row(310003, "Dönem Karı (Zararı)", "(1.234)", raw=False)
+    + _row(310003, "Hisse Başına Kazanç", "0,25", raw=False)
+    + '</tbody></table>'
+    # The same markup is repeated, escaped, inside the Next.js payload; it must be ignored.
+    + '<script>self.__next_f.push([1,"\\u003ctr class=\\"data-input-row presentation-enabled\\"\\u003e"])</script>'
+    + '</body></html>'
+)
+
+
+def test_parse_financial_statement_reads_current_period_values():
+    result = _parse_financial_statement(FINANCIAL_PAGE)
+    assert result["Nakit ve Nakit Benzerleri"] == 85290.0
+    assert result["Ticari Alacaklar"] == 229277.0
+
+
+def test_parse_financial_statement_numbers_repeated_labels():
+    """Second occurrence of a label is keyed 'label1' (as in pykap <= 0.2)."""
+    result = _parse_financial_statement(FINANCIAL_PAGE)
+    assert result["Ticari Alacaklar1"] == 1000.0
+
+
+def test_parse_financial_statement_handles_formats_and_blanks():
+    result = _parse_financial_statement(FINANCIAL_PAGE)
+    assert result["Boş Kalem"] == 0.0
+    assert result["Dönem Karı (Zararı)"] == -1234.0
+    assert result["Hisse Başına Kazanç"] == 0.25
+    assert "Satılmaya Hazır Finansal Varlıklar" not in result  # presentation-disabled
+
+
+def test_parse_financial_statement_returns_none_without_tables():
+    assert _parse_financial_statement("<html><body><div>Özel Durum Açıklaması</div></body></html>") is None
+
+
+def test_get_announcement_fetches_bildirim_page(thyao, kap, make_response):
+    kap.request.return_value = make_response(text=FINANCIAL_PAGE)
+    result = thyao._get_announcement(1691983)
+    assert kap.request.call_args[0][1] == 'https://www.kap.org.tr/tr/Bildirim/1691983'
+    assert result["Nakit ve Nakit Benzerleri"] == 85290.0
+
+
+# ---------------------------------------------------------------------------
+# Operating review PDFs
+# ---------------------------------------------------------------------------
+
+ATTACHMENT_PAGE = (
+    '<html><body>'
+    '<a href="/tr/sirket-bilgileri/ozet/abc123">THYAO</a>'
+    '<a class="block pl-6" href="https://www.kap.org.tr/tr/api/file/download/4028aaa">Ek.xlsx</a>'
+    '<a class="block pl-6" href="https://www.kap.org.tr/tr/api/file/download/4028bbb">Faaliyet Raporu.pdf</a>'
+    '</body></html>'
+)
+
+
+def test_find_pdf_attachment_prefers_pdf_links():
+    assert _find_pdf_attachment(ATTACHMENT_PAGE) == 'https://www.kap.org.tr/tr/api/file/download/4028bbb'
+
+
+def test_find_pdf_attachment_resolves_relative_links():
+    html = '<a href="/tr/api/file/download/4028ccc">x.pdf</a>'
+    assert _find_pdf_attachment(html) == 'https://www.kap.org.tr/tr/api/file/download/4028ccc'
+
+
+def test_find_pdf_attachment_none_when_absent():
+    assert _find_pdf_attachment('<html><a href="/tr/foo">x</a></html>') is None
+
+
+def test_save_operating_review_writes_pdfs(thyao, kap, make_response, tmp_path):
+    disclosures = [{'disclosureIndex': 7, 'year': 2026, 'ruleType': '9 Aylık'}]
+    kap.request.side_effect = [
+        make_response(text=ATTACHMENT_PAGE),
+        make_response(headers={'Content-Type': 'application/pdf'}, content=b'%PDF-1.7 test'),
+    ]
+    with patch.object(thyao, 'get_historical_disclosure_list', return_value=disclosures) as hist:
+        result = thyao.save_operating_review(output_dir=tmp_path / "reports")
+
+    assert hist.call_args.kwargs['subject'] == OPERATING_REVIEW_SUBJECT
+    saved = tmp_path / "reports" / "TürkHavaYolları_20269Aylık.pdf"
+    assert saved.read_bytes() == b'%PDF-1.7 test'
+    assert result['20269Aylık']['filename'] == str(saved)
+    assert thyao.operating_reports is result
+
+
+def _java_byte_array(payload: bytes) -> bytes:
+    """What KAP's /api/file/download endpoint actually sends (captured 2026-12)."""
+    return (bytes.fromhex("aced0005757200025b42acf317f8060854e0020000" "7870")
+            + struct.pack(">i", len(payload)) + payload)
+
+
+def test_unwrap_java_byte_array():
+    assert _unwrap_java_byte_array(_java_byte_array(b"%PDF-1.7 hello")) == b"%PDF-1.7 hello"
+
+
+def test_unwrap_java_byte_array_passes_through_plain_bytes():
+    assert _unwrap_java_byte_array(b"%PDF-1.7 plain") == b"%PDF-1.7 plain"
+    truncated = _java_byte_array(b"%PDF-1.7 hello")[:-3]
+    assert _unwrap_java_byte_array(truncated) == truncated
+
+
+def test_save_operating_review_unwraps_kap_attachments(thyao, kap, make_response, tmp_path):
+    disclosures = [{'disclosureIndex': 7, 'year': 2026, 'ruleType': '9 Aylık'}]
+    kap.request.side_effect = [
+        make_response(text=ATTACHMENT_PAGE),
+        make_response(headers={'Content-Type': 'application/pdf'}, content=_java_byte_array(b'%PDF-1.7 real')),
+    ]
+    with patch.object(thyao, 'get_historical_disclosure_list', return_value=disclosures):
+        result = thyao.save_operating_review(output_dir=tmp_path)
+    with open(result['20269Aylık']['filename'], 'rb') as f:
+        assert f.read() == b'%PDF-1.7 real'
+
+
+def test_save_operating_review_skips_non_pdf(thyao, kap, make_response, tmp_path):
+    disclosures = [{'disclosureIndex': 7, 'year': 2026, 'ruleType': 'Yıllık'}]
+    kap.request.side_effect = [
+        make_response(text=ATTACHMENT_PAGE),
+        make_response(headers={'Content-Type': 'application/pdf'}, content=b'<html>error</html>'),
+    ]
+    with patch.object(thyao, 'get_historical_disclosure_list', return_value=disclosures):
+        result = thyao.save_operating_review(output_dir=tmp_path)
+    assert result['2026Yıllık']['filename'] is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_save_operating_review_skips_missing_attachment(thyao, kap, make_response, tmp_path):
+    disclosures = [{'disclosureIndex': 7, 'year': 2026, 'ruleType': 'Yıllık'}]
+    kap.request.return_value = make_response(text='<html></html>')
+    with patch.object(thyao, 'get_historical_disclosure_list', return_value=disclosures):
+        result = thyao.save_operating_review(output_dir=tmp_path)
+    assert result['2026Yıllık']['filename'] is None
+    assert list(tmp_path.iterdir()) == []
+
+
+# ---------------------------------------------------------------------------
+# get_disclosures
+# ---------------------------------------------------------------------------
+
+def test_get_disclosures(thyao, kap, make_response):
+    kap.request.return_value = make_response([{'disclosureBasic': {'title': 'Faaliyet Raporu'}}])
+    assert thyao.get_disclosures('FAR') == [{'title': 'Faaliyet Raporu'}]
+    assert kap.request.call_args[0][1].endswith('/tr/api/company-detail/disclosures/FAR/abc123')
+
+
+def test_get_disclosures_rejects_unknown_type(thyao, kap):
+    with pytest.raises(ValueError, match="Invalid disclosure_type"):
+        thyao.get_disclosures('NOPE')
+    kap.request.assert_not_called()
