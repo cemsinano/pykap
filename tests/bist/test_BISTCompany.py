@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 from datetime import date, datetime
 from unittest.mock import patch
 
@@ -17,6 +18,11 @@ from pykap.bist.BISTCompany import (
     _unwrap_java_byte_array,
 )
 
+# Patch the module object, not a dotted string: pykap re-exports functions under
+# their module's name (pykap.get_general_info is both), and before Python 3.11
+# mock.patch('pykap.get_general_info.x') resolves to the function, not the module.
+bc_module = importlib.import_module('pykap.bist.BISTCompany')
+
 MOCK_GENERAL_INFO = {
     'ticker': 'THYAO',
     'name': 'Türk Hava Yolları',
@@ -30,7 +36,7 @@ MOCK_GENERAL_INFO = {
 @pytest.fixture
 def thyao():
     """Return a BISTCompany('THYAO') with get_general_info mocked out."""
-    with patch('pykap.bist.BISTCompany.get_general_info', return_value=MOCK_GENERAL_INFO):
+    with patch.object(bc_module, 'get_general_info', return_value=MOCK_GENERAL_INFO):
         return BISTCompany('THYAO')
 
 
@@ -44,7 +50,7 @@ def _sent_json(kap, call_no=0):
 
 def test_init_sets_attributes():
     """__init__ should set all attributes from the general-info dict."""
-    with patch('pykap.bist.BISTCompany.get_general_info', return_value=MOCK_GENERAL_INFO):
+    with patch.object(bc_module, 'get_general_info', return_value=MOCK_GENERAL_INFO):
         company = BISTCompany('THYAO')
 
     assert company.ticker == 'THYAO'
@@ -58,13 +64,13 @@ def test_init_sets_attributes():
 
 
 def test_init_normalises_ticker_case():
-    with patch('pykap.bist.BISTCompany.get_general_info', return_value=MOCK_GENERAL_INFO):
+    with patch.object(bc_module, 'get_general_info', return_value=MOCK_GENERAL_INFO):
         assert BISTCompany('thyao').ticker == 'THYAO'
 
 
 def test_init_raises_for_unknown_ticker():
     """__init__ should raise ValueError when get_general_info returns None."""
-    with patch('pykap.bist.BISTCompany.get_general_info', return_value=None):
+    with patch.object(bc_module, 'get_general_info', return_value=None):
         with pytest.raises(ValueError, match="UNKNOWN"):
             BISTCompany('UNKNOWN')
 
@@ -115,7 +121,7 @@ def test_get_historical_disclosure_list(thyao, kap, make_response):
 def test_default_window_is_last_365_days_evaluated_per_call(thyao, kap, make_response):
     """Defaults must be computed at call time, not frozen at import time."""
     kap.request.return_value = make_response([])
-    with patch('pykap.bist.BISTCompany.date') as mock_date:
+    with patch.object(bc_module, 'date') as mock_date:
         mock_date.today.return_value = date(2030, 6, 15)
         mock_date.fromisoformat = date.fromisoformat
         thyao.get_historical_disclosure_list()
