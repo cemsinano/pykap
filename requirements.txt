@@ -1,4 +1,4 @@
-beautifulsoup4
+beautifulsoup4>=4.9
 pandas
-requests
-html5lib
+requests>=2.25
+urllib3>=1.26
