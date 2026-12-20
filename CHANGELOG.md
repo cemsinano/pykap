@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `pykap.get_disclosure_list()` lists everything published on KAP in a date
+  range, across all companies and other KAP members. You can filter it by
+  disclosure class, subject or tickers. It defaults to today's disclosures.
+- `pykap.get_disclosure()` fetches one disclosure: its details, its text in
+  Turkish and English, its attachments and its HTML body.
+- `pykap.download_attachments()` saves a disclosure's attachments.
+- `'DKB'` (circuit-breaker notices) works as a disclosure class. KAP filters
+  these under its internal code `DUY`.
+
+### Fixed
+- KAP returns at most 2,000 results per query, and drops the rest without
+  saying so. `BISTCompany.get_historical_disclosure_list()` could therefore
+  miss older disclosures when queried without a subject filter. pykap now
+  detects a full result and queries again for the older days.
+- Dates default to today in Istanbul, where KAP's dates are, rather than on
+  the computer's clock. Late-evening disclosures are no longer missed when
+  run from the Americas.
+
+### Changed
+- An unknown `disclosure_type` raises `ValueError` instead of returning an
+  empty list.
+- Operating review PDFs are found through KAP's attachment API instead of
+  scraping links from the announcement page.
+- The disclosure search moved to `pykap/disclosures.py`, shared by the
+  company and market-wide functions. The old names in `BISTCompany` still work.
+
 ## 0.4.0 — 2026-12-19
 
 ### Added

@@ -19,6 +19,8 @@ pip install pykap
 - Search companies by name or ticker
 - Get company general info (name, city, auditor, company ID)
 - Fetch expected disclosures, and historical disclosures over any date range
+- The market-wide disclosure feed: everything published on KAP in a date range
+- Read any disclosure's text and download its attachments
 - Fetch disclosures by type (activity reports, corporate governance, sustainability, etc.)
 - List available disclosure subjects
 - Financial statements as a pandas table, with Turkish and English labels,
@@ -84,6 +86,63 @@ subjects = pykap.get_disclosure_subjects('FR')
 
 ---
 
+### All disclosures on KAP
+
+```python
+import pykap
+
+feed = pykap.get_disclosure_list()                          # today, every company
+feed = pykap.get_disclosure_list('2026-12-01', '2026-12-18') # a date range
+feed = pykap.get_disclosure_list('2026-12-01', disclosure_class='ODA')  # material events since 1 Dec
+feed = pykap.get_disclosure_list('2026-01-01', tickers=['THYAO', 'PGSUS'])
+
+feed[0]
+# {'disclosureIndex': 1713960, 'publishDate': '18.12.2026 22:54:24', 'stockCodes': 'EBEBK',
+#  'kapTitle': 'EBEBEK MAĞAZACILIK A.Ş.', 'disclosureClass': 'ODA',
+#  'subject': 'Özel Durum Açıklaması (Genel)',
+#  'summary': 'Bağımsız Yönetim Kurulu Üyesi Adayına İlişkin SPK Başvurusu',
+#  'attachmentCount': 2, ...}
+```
+
+The list is newest first. `fromdate` defaults to `todate`, and `todate` to
+today (in Istanbul). `disclosure_class` is `'FR'` (financial reports), `'ODA'`
+(material events), `'DG'` (other), `'DKB'` (circuit-breaker notices), or
+`None` for all. `subject` works as in
+[historical disclosures](#historical-disclosures). The feed includes every
+KAP member, such as brokerages and unlisted banks, not only listed companies.
+With `tickers`, it also includes what others publish about those companies:
+circuit breakers, rating reports, Takasbank notices. `relatedStocks` names the
+companies a disclosure is about.
+
+A weekday has 300–1,100 disclosures. KAP refuses queries longer than 365 days,
+and returns only the newest 2,000 results of a larger query without saying so.
+pykap works around both, so any range comes back complete (seven weeks, about
+15,000 disclosures, takes under ten seconds).
+
+#### One disclosure, and its attachments
+
+```python
+d = pykap.get_disclosure(1713960)   # the number in https://www.kap.org.tr/tr/Bildirim/1713960
+d['title'], d['stockCode'], d['publishDate']
+# ('Özel Durum Açıklaması (Genel)', 'EBEBK', '18.12.2026 22:54:24')
+d['text_en']
+# 'Following the resignation of Mr. Soner Canko from his position as an independent member ...'
+d['attachments']
+# [{'fileName': 'Sn_Orhan_Dağlıoğlugil_bağımsızlık_beyanı.pdf', 'fileExtension': 'pdf',
+#   'objId': '...', 'url': 'https://www.kap.org.tr/tr/api/file/download/...'}, ...]
+
+pykap.download_attachments(1713960, 'downloads')
+# ['downloads/Sn_Orhan_Dağlıoğlugil_bağımsızlık_beyanı.pdf', 'downloads/Sn_Orhan_Dağlıoğlugil_özgeçmişi.pdf']
+```
+
+`text` and `text_en` hold the announcement's prose in Turkish and English, or
+`None` when the form has none, as with financial reports and tabular forms like
+share buyback notices. `html` has the full body for those. Note that KAP names
+some fields differently here than in the lists: `stockCode` and `companyTitle`
+instead of `stockCodes` and `kapTitle`.
+
+---
+
 ### BISTCompany class
 
 ```python
@@ -112,8 +171,8 @@ comp.get_historical_disclosure_list(
 )
 ```
 
-KAP only answers queries of up to 365 days, so pykap splits longer ranges into
-several requests and merges the results (newest first).
+KAP only answers queries of up to 365 days and 2,000 results, so pykap splits
+larger queries into several requests and merges the results (newest first).
 
 `subject` accepts the aliases `"financial report"` and `"operating review"`, or
 any subject OID from `pykap.get_disclosure_subjects()`:
