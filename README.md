@@ -21,7 +21,8 @@ pip install pykap
 - Fetch expected disclosures, and historical disclosures over any date range
 - Fetch disclosures by type (activity reports, corporate governance, sustainability, etc.)
 - List available disclosure subjects
-- Parse financial statement data from announcements, for as many years as you need
+- Financial statements as a pandas table, with Turkish and English labels,
+  current and prior periods, and units, for as many years as you need
 - Download operating review PDFs
 
 ---
@@ -133,7 +134,55 @@ reports = comp.get_disclosures('DEG')   # Valuation Reports
 print(reports[0]['title'], reports[0]['publishDate'])
 ```
 
-#### Financial reports (parsed data)
+#### Financial statements (as a table)
+
+```python
+thy = BISTCompany('THYAO')
+df = thy.get_financial_statements(fromdate='2024-01-01')   # default: last 365 days
+```
+
+You get one pandas row per reported value, covering the balance sheet, income
+statement and cash flow statement (plus the off-balance-sheet table for banks):
+
+```
+   year     term      statement                             concept                   label_en   column period_end     value
+0  2026  9 Aylık  balance_sheet    ifrs-full_CashAndCashEquivalents  Cash and cash equivalents  current 2026-09-30   85290.0
+1  2026  9 Aylık  balance_sheet    ifrs-full_CashAndCashEquivalents  Cash and cash equivalents    prior 2025-12-31   86035.0
+2  2026  9 Aylık  balance_sheet  kap-fr_CurrentFinancialInvestments      Financial Investments  current 2026-09-30  229277.0
+```
+
+Each row also has `disclosure_index`, `publish_date`, `consolidation`, `line`,
+`label` (Turkish), `level`, `footnote`, `breakdown`, `period_start`,
+`currency` and `scale`. `column` names the period column: `current`, `prior`,
+and for income statements `current_3m` and `prior_3m` (the quarter alone).
+
+To put the balance sheets side by side:
+
+```python
+bs = df[(df.statement == 'balance_sheet') & (df.column == 'current')]
+bs.pivot_table(index=['concept', 'label_en'], columns='period_end', values='value', sort=False)
+#                            2025-12-31  2026-03-31  2026-06-30  2026-09-30
+# Cash and cash equivalents     86035.0     71141.0     80346.0     85290.0
+# Total assets                1996745.0   2158033.0   2360037.0   2583379.0
+# Total equity                 911256.0    966363.0   1018453.0   1135049.0
+```
+
+A few points:
+
+- **Units:** values are as KAP presents them. THYAO reports in millions of TL
+  and some companies in TL, so use `value * scale` to compare companies.
+- **Comparing reports:** use `concept`, the XBRL tag. It stays the same across
+  a company's reports, and companies on the same template share it. `line`
+  is only the display order and can change when KAP updates its templates.
+- **Filters:** `statement='balance_sheet'` (or a list) limits the
+  statements. Some companies (all banks, and others such as EKGYO and
+  AGESA) file both consolidated and unconsolidated reports for each period;
+  you get both, and `consolidated=True` or `False` picks one. Bank
+  balance sheets split each value into `breakdown` `TC`, `FC` and `Total`
+  (Turkish currency, foreign currency, total).
+- **Not parsed yet:** the statement of changes in equity.
+
+#### Financial reports (flat dict)
 
 ```python
 fin = comp.get_financial_reports(fromdate='2022-01-01')   # default: last 365 days
@@ -143,7 +192,11 @@ fin = comp.get_financial_reports(fromdate='2022-01-01')   # default: last 365 da
 
 `results` holds the current-period value of every line item in the report's
 statements. A label that appears in more than one statement is keyed
-`label`, `label1`, `label2`, … in page order.
+`label`, `label1`, `label2`, … in page order. This is the format of earlier
+pykap versions. `get_financial_statements()` gives the same data with prior
+periods, English labels and units. For companies that file both a
+consolidated and an unconsolidated report (all banks, and some others), it
+also returns both, where this method keeps only the newer of the two.
 
 #### Save operating review PDFs
 
