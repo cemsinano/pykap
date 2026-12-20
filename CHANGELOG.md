@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.0 — 2026-12-19
+
+### Added
+- `BISTCompany.get_financial_statements()` returns financial statements as a
+  tidy pandas DataFrame, with one row per reported value. Each row has the
+  statement, the XBRL concept, Turkish and English labels, the period column
+  (current, prior, and the quarter alone for income statements) with its
+  dates, the indentation level, the footnote reference, and the presentation
+  unit (`currency`, `scale`). It covers the general, bank and insurance
+  templates, including banks' TC / FC / Total columns and off-balance-sheet
+  table. The statement of changes in equity is parsed too, with each equity
+  component in the `breakdown` column. Companies that file both consolidated
+  and unconsolidated reports (all banks, and some others) get both, and
+  `consolidated=` picks one.
+
+### Fixed
+- `get_financial_reports()` gave bank balance sheet figures for the Turkish
+  currency part only. For example, AKBNK's total assets came out as
+  2,644,107 instead of 4,197,902. Bank tables split each period into TC / FC
+  / Total, and the parser took the first column. It now uses the Total.
+- For companies that file both a consolidated and an unconsolidated report
+  per period (all banks, and others such as EKGYO and AGESA),
+  `get_financial_reports()` used whichever was filed last. It now uses the
+  consolidated one, and `consolidated=True/False` picks one explicitly.
+
+### Changed
+- Each period from `get_financial_reports()` now has a `consolidation` key.
+- Announcement page parsing moved to `pykap/bist/_statements.py`.
+
 ## 0.3.0 — 2026-12-19
 
 KAP rebuilt parts of its website in 2026, which broke several pykap features.

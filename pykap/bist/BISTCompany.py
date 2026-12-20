@@ -4,15 +4,24 @@ import logging
 import os
 import re
 import struct
-from collections import Counter
 from datetime import date, datetime, timedelta
 from typing import Iterable, Iterator
 from urllib.parse import urljoin
 
+import pandas as pd
 from bs4 import BeautifulSoup
 
 from pykap import _http
 from pykap.get_general_info import get_general_info
+
+from ._statements import (  # noqa: F401  (_parse_number is re-exported for compatibility)
+    STATEMENT_TYPES,
+    _parse_financial_statement,
+    _parse_financial_tables,
+    _parse_flat_report,
+    _parse_number,
+    _statements_frame,
+)
 
 __all__ = ["BISTCompany"]
 
@@ -85,61 +94,19 @@ def _resolve_subjects(subject: str | Iterable[str] | None) -> list[str]:
     return resolved
 
 
+def _resolve_statements(statement: str | Iterable[str] | None) -> set[str]:
+    if statement is None:
+        return set()
+    items = {statement} if isinstance(statement, str) else set(statement)
+    unknown = sorted(items - set(STATEMENT_TYPES))
+    if unknown:
+        raise ValueError(f"Unknown statement {unknown}: use one of {list(STATEMENT_TYPES)}, or None for all.")
+    return items
+
+
 def _period_key(disclosure: dict) -> tuple[str, str]:
     term = disclosure.get("ruleType") or disclosure.get("ruleTypeTerm") or ""
     return f"{disclosure.get('year')}{term.replace(' ', '')}", term
-
-
-def _parse_number(text: str) -> float | str:
-    """Parse a KAP-formatted number ("1.234,5", "(1.234)") to float."""
-    text = text.strip()
-    if not text:
-        return 0.0
-    negative = text.startswith("(") and text.endswith(")")
-    cleaned = text.strip("()").replace(".", "").replace(",", ".")
-    try:
-        number = float(cleaned)
-    except ValueError:
-        return text
-    return -number if negative else number
-
-
-def _parse_financial_statement(html: str) -> dict | None:
-    """Parse the financial tables on a KAP announcement page.
-
-    Returns a flat ``{line item: current-period value}`` dict covering every
-    statement on the page, or ``None`` if the page has no financial tables.
-    A line item that appears more than once (e.g. in both the balance sheet
-    and the cash-flow statement) is keyed ``label``, ``label1``, ``label2`` …
-    in page order.
-    """
-    soup = BeautifulSoup(html, "html.parser")
-    rows = [
-        row for row in soup.find_all("tr", class_="data-input-row")
-        if "presentation-enabled" in row["class"] and any("_role_" in c for c in row["class"])
-    ]
-    if not rows:
-        return None
-
-    results: dict = {}
-    occurrences: Counter = Counter()
-    for row in rows:
-        label_el = row.select_one("div.multi-language-content.content-tr")
-        value_cell = row.find("td", class_="taxonomy-context-value")
-        if label_el is None or value_cell is None:
-            continue
-        label = label_el.get_text(strip=True)
-        occurrences[label] += 1
-        key = label if occurrences[label] == 1 else f"{label}{occurrences[label] - 1}"
-
-        # The cell's title attribute holds the raw number ("85290") while the
-        # text is locale-formatted ("85.290"); prefer the former.
-        raw = value_cell.find(attrs={"title": True})
-        if raw is not None and re.fullmatch(r"-?\d+(\.\d+)?", raw["title"]):
-            results[key] = float(raw["title"])
-        else:
-            results[key] = _parse_number(value_cell.get_text())
-    return results
 
 
 # KAP's file endpoint serves attachments wrapped in Java serialization: the
@@ -291,18 +258,29 @@ class BISTCompany(object):
         self,
         fromdate: date | datetime | str | None = None,
         todate: date | datetime | str | None = None,
+        consolidated: bool | None = None,
     ) -> dict:
         """Fetch and parse the financial reports published in a date range.
 
         Args:
             fromdate: Start of the window. Defaults to 365 days before ``todate``.
             todate: End of the window. Defaults to today.
+            consolidated: Some companies (all banks, and others such as
+                EKGYO) file both a consolidated and an unconsolidated report
+                for each period. ``None`` uses the consolidated one where both
+                exist; ``True`` keeps only consolidated reports and ``False``
+                only unconsolidated ones.
 
         Returns:
             A dict keyed by period string (e.g. ``'2023Yıllık'``), where each
-            value is a dict containing ``year``, ``term``, ``disc_ind``, and
-            ``results`` (the parsed financial line items). If a period was
-            filed more than once (e.g. a correction), the newest filing is used.
+            value is a dict containing ``year``, ``term``, ``disc_ind``,
+            ``consolidation`` (``'consolidated'`` or ``'unconsolidated'``)
+            and ``results`` (the current-period value of each line item; for
+            banks' TC / FC / Total columns, the Total). If a period was filed
+            more than once (e.g. a correction), the newest filing is used.
+
+        See :meth:`get_financial_statements` for the same data as a table,
+        with prior periods, English labels and the presentation unit.
         """
         fin_reports: dict = {}
         disclosures = self.get_historical_disclosure_list(
@@ -310,16 +288,138 @@ class BISTCompany(object):
         )
         for disclosure in disclosures:  # newest first
             period, term = _period_key(disclosure)
-            if period in fin_reports:
+            kept = fin_reports.get(period)
+            if kept is not None and (consolidated is not None or kept['consolidation'] == 'consolidated'):
+                continue  # already have the newest filing of the preferred kind
+            index = disclosure['disclosureIndex']
+            results, consolidation = _parse_flat_report(self._get_announcement_html(index))
+            if consolidated is not None and (consolidation == 'consolidated') != consolidated:
                 continue
+            if kept is not None and consolidation != 'consolidated':
+                continue  # an older filing that is no better than the one kept
             fin_reports[period] = {
                 'year': disclosure['year'],
                 'term': term,
-                'disc_ind': disclosure['disclosureIndex'],
-                'results': self._get_announcement(disclosure['disclosureIndex']),
+                'disc_ind': index,
+                'consolidation': consolidation,
+                'results': results,
             }
         self.financial_reports = fin_reports
         return fin_reports
+
+    def get_financial_statements(
+        self,
+        fromdate: date | datetime | str | None = None,
+        todate: date | datetime | str | None = None,
+        statement: str | Iterable[str] | None = None,
+        consolidated: bool | None = None,
+    ) -> pd.DataFrame:
+        """Fetch the financial statements published in a date range as a tidy table.
+
+        Each row of the result is one reported value: a line item of one
+        statement, in one period column, of one report. Filter and pivot it
+        with pandas, e.g. the balance sheets side by side::
+
+            df = company.get_financial_statements(fromdate="2024-01-01", statement="balance_sheet")
+            df[df.column == "current"].pivot_table(
+                index=["concept", "label_en"], columns="period_end", values="value", sort=False)
+
+        Args:
+            fromdate: Start of the window (by publication date). Defaults to
+                365 days before ``todate``.
+            todate: End of the window. Defaults to today.
+            statement: Keep only these statements: one name or a list of
+                ``"balance_sheet"``, ``"income_statement"``,
+                ``"comprehensive_income"``, ``"cash_flow"``, ``"equity"``
+                (statement of changes in equity), ``"off_balance_sheet"``
+                (banks) or ``"other"``. ``None`` keeps all.
+            consolidated: ``True`` for consolidated reports only, ``False``
+                for unconsolidated only, ``None`` for both. Most companies
+                file one or the other; banks and some others file both.
+
+        Returns:
+            A DataFrame with the columns:
+
+            - ``year``, ``term``: the report's fiscal year and period
+              (e.g. ``2026``, ``"9 Aylık"``).
+            - ``disclosure_index``, ``publish_date``: the KAP announcement.
+            - ``consolidation``: ``"consolidated"`` or ``"unconsolidated"``.
+            - ``statement``: one of the names above.
+            - ``line``: the row number within the statement in that report,
+              i.e. KAP's display order. It can shift when KAP updates its
+              templates, so compare reports by ``concept`` instead.
+            - ``concept``: the XBRL concept (e.g.
+              ``"ifrs-full_CashAndCashEquivalents"``), stable across reports
+              and shared by companies using the same template. A statement
+              may show a concept twice (e.g. a repeated subtotal); ``line``
+              tells the two apart.
+            - ``label``, ``label_en``: the line item in Turkish and English.
+            - ``level``: indentation depth as shown on KAP.
+            - ``footnote``: the note reference, if any.
+            - ``column``: the period column, e.g. ``"current"``, ``"prior"``,
+              ``"current_3m"``, ``"prior_3m"``.
+            - ``breakdown``: a further split of the value, or ``None``. In
+              bank balance sheets, ``"TC"``, ``"FC"`` or ``"Total"``
+              (Turkish currency, foreign currency, total). In the statement
+              of changes in equity, the equity component (e.g.
+              ``"Issued Capital"``, ``"Retained Earnings"``, or the total,
+              ``"Equity"``); a name used under two groups is prefixed with
+              its group, as in ``"<group> / <component>"``.
+            - ``period_start``, ``period_end``: the period the value covers;
+              ``period_start`` is ``NaT`` for balances (point-in-time values),
+              including opening and closing balances (cash in the cash
+              flow statement, equity in the statement of changes in equity),
+              which are dated the day before the period starts and at its
+              end.
+            - ``value``: the number as presented.
+            - ``currency``, ``scale``: the presentation unit; multiply
+              ``value`` by ``scale`` for full currency units (KAP shows
+              some companies in TL and others in thousands or millions).
+
+            If a period was filed more than once (e.g. a correction), only
+            the newest filing is used.
+
+        Raises:
+            ValueError: If the dates or statement names are invalid.
+            KAPRequestError: If KAP cannot be reached.
+        """
+        wanted = _resolve_statements(statement)
+        disclosures = self.get_historical_disclosure_list(
+            fromdate=fromdate, todate=todate, subject=FINANCIAL_REPORT_SUBJECT
+        )
+
+        records: list[dict] = []
+        seen: set = set()
+        for disclosure in disclosures:  # newest first
+            index = disclosure["disclosureIndex"]
+            items = _parse_financial_tables(self._get_announcement_html(index))
+            if not items:
+                logger.info("Announcement %s has no financial tables; skipped", index)
+                continue
+            _, term = _period_key(disclosure)
+            consolidation = items[0]["consolidation"]
+            key = (disclosure.get("year"), term, consolidation)
+            if key in seen:  # superseded by a newer filing for the same period
+                continue
+            seen.add(key)
+            if consolidated is not None and (consolidation == "consolidated") != consolidated:
+                continue
+            report = {
+                "year": disclosure.get("year"),
+                "term": term,
+                "disclosure_index": index,
+                "publish_date": disclosure.get("publishDate"),
+            }
+            records.extend(
+                {**report, **item} for item in items if not wanted or item["statement"] in wanted
+            )
+        return _statements_frame(records)
+
+    def _get_announcement_html(self, disclosure_index: int | str, lang: str = 'tr') -> str:
+        return _http.get(
+            f"/{lang}/Bildirim/{disclosure_index}",
+            what=f"fetch announcement {disclosure_index}",
+        ).text
 
     def _get_announcement(self, disclosure_index: int | str, lang: str = 'tr') -> dict | None:
         """Parse financial statement data from a KAP announcement page.
@@ -328,11 +428,7 @@ class BISTCompany(object):
             A dict mapping line item names to their current-period values, or
             ``None`` if the announcement has no financial tables.
         """
-        html = _http.get(
-            f"/{lang}/Bildirim/{disclosure_index}",
-            what=f"fetch announcement {disclosure_index}",
-        ).text
-        return _parse_financial_statement(html)
+        return _parse_financial_statement(self._get_announcement_html(disclosure_index, lang))
 
     def get_disclosures(self, disclosure_type: str = "FAR") -> list[dict]:
         """Fetch disclosures of a given type for this company from KAP.
@@ -411,11 +507,7 @@ class BISTCompany(object):
         Returns:
             The saved file's path, or ``None`` if the announcement has no PDF.
         """
-        html = _http.get(
-            f"/{lang}/Bildirim/{disclosure_index}",
-            what=f"fetch announcement {disclosure_index}",
-        ).text
-        url = _find_pdf_attachment(html)
+        url = _find_pdf_attachment(self._get_announcement_html(disclosure_index, lang))
         if url is None:
             logger.warning("No PDF attachment found for announcement %s", disclosure_index)
             return None
