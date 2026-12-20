@@ -2,16 +2,27 @@ from __future__ import annotations
 
 import logging
 import os
-import re
-import struct
-from datetime import date, datetime, timedelta
-from typing import Iterable, Iterator
-from urllib.parse import urljoin
+from datetime import date, datetime
+from typing import Iterable
 
 import pandas as pd
-from bs4 import BeautifulSoup
 
 from pykap import _http
+from pykap.disclosures import (  # noqa: F401  (re-exported for compatibility)
+    FINANCIAL_REPORT_SUBJECT,
+    MAX_QUERY_DAYS,
+    OPERATING_REVIEW_SUBJECT,
+    SUBJECT_ALIASES,
+    _attachment_detail,
+    _date_windows,
+    _download_file,
+    _query_disclosures,
+    _resolve_date_range,
+    _resolve_subjects,
+    _safe_filename,
+    _to_date,
+    _unwrap_java_byte_array,
+)
 from pykap.get_general_info import get_general_info
 
 from ._statements import (  # noqa: F401  (_parse_number is re-exported for compatibility)
@@ -27,72 +38,10 @@ __all__ = ["BISTCompany"]
 
 logger = logging.getLogger(__name__)
 
-FINANCIAL_REPORT_SUBJECT = "4028328c594bfdca01594c0af9aa0057"
-OPERATING_REVIEW_SUBJECT = "4028328d594c04f201594c5155dd0076"
-
-#: Friendly names accepted wherever a subject OID is expected.
-SUBJECT_ALIASES = {
-    "financial report": FINANCIAL_REPORT_SUBJECT,
-    "operating review": OPERATING_REVIEW_SUBJECT,
-}
-
-#: KAP's disclosure search rejects date windows longer than this (it answers
-#: with an opaque "HTTP 500"), so longer ranges are fetched in chunks.
-MAX_QUERY_DAYS = 365
-
-_OID_RE = re.compile(r"^[0-9A-Fa-f]{32}$")
-_INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|]+')
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _to_date(value: date | datetime | str, name: str) -> date:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        try:
-            return date.fromisoformat(value)
-        except ValueError:
-            raise ValueError(f"{name} must be a date or a 'YYYY-MM-DD' string, got {value!r}") from None
-    raise TypeError(f"{name} must be a date or a 'YYYY-MM-DD' string, got {type(value).__name__}")
-
-
-def _resolve_date_range(fromdate, todate) -> tuple[date, date]:
-    end = date.today() if todate is None else _to_date(todate, "todate")
-    start = end - timedelta(days=MAX_QUERY_DAYS) if fromdate is None else _to_date(fromdate, "fromdate")
-    if start > end:
-        raise ValueError(f"fromdate ({start}) is after todate ({end})")
-    return start, end
-
-
-def _date_windows(start: date, end: date, max_days: int = MAX_QUERY_DAYS) -> Iterator[tuple[date, date]]:
-    """Split ``[start, end]`` into windows KAP accepts, newest window first."""
-    window_end = end
-    while window_end >= start:
-        window_start = max(start, window_end - timedelta(days=max_days))
-        yield window_start, window_end
-        window_end = window_start - timedelta(days=1)
-
-
-def _resolve_subjects(subject: str | Iterable[str] | None) -> list[str]:
-    if subject is None:
-        return []
-    items = [subject] if isinstance(subject, str) else list(subject)
-    resolved = []
-    for item in items:
-        oid = SUBJECT_ALIASES.get(item.strip().lower(), item.strip())
-        if not _OID_RE.match(oid):
-            raise ValueError(
-                f"Invalid subject {item!r}: pass a subject OID (see pykap.get_disclosure_subjects()), "
-                f"one of {sorted(SUBJECT_ALIASES)}, or None for all subjects."
-            )
-        resolved.append(oid)
-    return resolved
-
 
 def _resolve_statements(statement: str | Iterable[str] | None) -> set[str]:
     if statement is None:
@@ -107,39 +56,6 @@ def _resolve_statements(statement: str | Iterable[str] | None) -> set[str]:
 def _period_key(disclosure: dict) -> tuple[str, str]:
     term = disclosure.get("ruleType") or disclosure.get("ruleTypeTerm") or ""
     return f"{disclosure.get('year')}{term.replace(' ', '')}", term
-
-
-# KAP's file endpoint serves attachments wrapped in Java serialization: the
-# bytes of a serialized ``byte[]`` (magic AC ED 00 05, array of class "[B").
-_JAVA_BYTE_ARRAY_PREFIX = bytes.fromhex("aced0005757200025b42")
-_JAVA_BYTE_ARRAY_HEADER_LEN = 27
-
-
-def _unwrap_java_byte_array(data: bytes) -> bytes:
-    """Return the payload of a Java-serialized ``byte[]``, or ``data`` unchanged.
-
-    Layout: magic+version (4) · TC_ARRAY, TC_CLASSDESC (2) · name "[B" (4) ·
-    serialVersionUID (8) · flags (1) · field count (2) · TC_ENDBLOCKDATA,
-    TC_NULL (2) · big-endian int32 length (4) · payload.
-    """
-    if not data.startswith(_JAVA_BYTE_ARRAY_PREFIX) or len(data) < _JAVA_BYTE_ARRAY_HEADER_LEN:
-        return data
-    if data[21:23] != b"\x78\x70":
-        return data
-    (length,) = struct.unpack(">i", data[23:_JAVA_BYTE_ARRAY_HEADER_LEN])
-    payload = data[_JAVA_BYTE_ARRAY_HEADER_LEN:_JAVA_BYTE_ARRAY_HEADER_LEN + length]
-    return payload if len(payload) == length else data
-
-
-def _find_pdf_attachment(html: str) -> str | None:
-    """Return the absolute URL of the first PDF attached to an announcement page."""
-    soup = BeautifulSoup(html, "html.parser")
-    links = soup.select('a[href*="/api/file/download/"]')
-    pdfs = [a for a in links if a.get_text(strip=True).lower().endswith(".pdf")]
-    chosen = (pdfs or links or [None])[0]
-    if chosen is None:
-        return None
-    return urljoin(_http.BASE_URL, chosen["href"])
 
 
 # ---------------------------------------------------------------------------
@@ -200,15 +116,16 @@ class BISTCompany(object):
     ) -> list:
         """Fetch the historical disclosure list for this company.
 
-        Any date range is accepted: KAP limits a single query to 365 days, so
-        longer ranges are fetched in several requests and merged.
+        Any date range is accepted: KAP limits a single query to 365 days and
+        2000 results, so larger queries are made in several requests and merged.
 
         Args:
             fromdate: Start of the window (inclusive), as a ``date`` or
                 ``'YYYY-MM-DD'``. Defaults to 365 days before ``todate``.
-            todate: End of the window (inclusive). Defaults to today.
-            disclosure_type: KAP disclosure class code (e.g. ``"FR"`` for
-                financial reports, ``"ODA"``, ``"DG"``), or ``None`` for all.
+            todate: End of the window (inclusive). Defaults to today (in Istanbul).
+            disclosure_type: KAP disclosure class code: ``"FR"`` (financial
+                reports), ``"ODA"`` (material events), ``"DG"`` (other),
+                ``"DKB"`` (circuit breaker notices), or ``None`` for all.
             subject: Subject OID, a list of OIDs, or ``None`` for all subjects.
                 ``pykap.get_disclosure_subjects()`` lists the OIDs. The names
                 ``"financial report"`` and ``"operating review"`` are accepted
@@ -221,38 +138,17 @@ class BISTCompany(object):
             A list of disclosure dicts, newest first.
 
         Raises:
-            ValueError: If the dates or subject are invalid.
+            ValueError: If the dates, disclosure type or subject are invalid.
             KAPRequestError: If KAP cannot be reached or rejects the query.
         """
         start, end = _resolve_date_range(fromdate, todate)
-        subjects = _resolve_subjects(subject)
-
-        results: list = []
-        seen: set = set()
-        for window_start, window_end in _date_windows(start, end):
-            payload = {
-                "fromDate": window_start.isoformat(),
-                "toDate": window_end.isoformat(),
-                "disclosureClass": disclosure_type or "",
-                "subjectList": subjects,
-                "mkkMemberOidList": [self.company_id],
-                "inactiveMkkMemberOidList": [],
-                "bdkMemberOidList": [],
-                "fromSrc": False,
-                "disclosureIndexList": [],
-            }
-            response = _http.post(
-                "/tr/api/disclosure/members/byCriteria",
-                json=payload,
-                what=f"fetch historical disclosures for {self.ticker} ({window_start} to {window_end})",
-            )
-            for item in response.json():
-                index = item.get("disclosureIndex")
-                if index in seen:
-                    continue
-                seen.add(index)
-                results.append(item)
-        return results
+        return _query_disclosures(
+            start, end,
+            disclosure_class=disclosure_type,
+            subjects=_resolve_subjects(subject),
+            member_oids=[self.company_id],
+            what=f"fetch historical disclosures for {self.ticker}",
+        )
 
     def get_financial_reports(
         self,
@@ -507,22 +403,28 @@ class BISTCompany(object):
         Returns:
             The saved file's path, or ``None`` if the announcement has no PDF.
         """
-        url = _find_pdf_attachment(self._get_announcement_html(disclosure_index, lang))
-        if url is None:
+        attachments = _attachment_detail(disclosure_index).get("attachments") or []
+        pdfs = [
+            a for a in attachments
+            if a.get("objId") and ((a.get("fileExtension") or "").lower() == "pdf"
+                                   or (a.get("fileName") or "").lower().endswith(".pdf"))
+        ]
+        if not pdfs:
             logger.warning("No PDF attachment found for announcement %s", disclosure_index)
             return None
 
-        response = _http.get(url, what=f"download attachment of announcement {disclosure_index}", timeout=120)
-        content = _unwrap_java_byte_array(response.content)
+        content, content_type = _download_file(
+            pdfs[0]["objId"], what=f"download attachment of announcement {disclosure_index}"
+        )
         if b"%PDF" not in content[:1024]:
             logger.warning(
                 "Attachment of announcement %s is not a PDF (Content-Type: %s); skipped",
-                disclosure_index, response.headers.get("Content-Type"),
+                disclosure_index, content_type,
             )
             return None
 
         name = self.name.replace(' ', '').replace('.', '') + "_" + period
-        path = os.path.join(output_dir, _INVALID_FILENAME_CHARS.sub("_", name) + ".pdf")
+        path = os.path.join(output_dir, _safe_filename(name) + ".pdf")
         with open(path, 'wb') as f:
             f.write(content)
         logger.info("Saved %s", path)
