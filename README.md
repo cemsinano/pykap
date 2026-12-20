@@ -390,8 +390,11 @@ way to tell whether pykap still works against it. GitHub Actions runs the
 offline tests on every pull request and the live tests every Monday, opening
 an issue if KAP has broken something.
 
-To release, bump `pykap/_version.py`, add a `CHANGELOG.md` entry, and push a
-tag such as `v0.3.0`: the publish workflow tests, builds and uploads to PyPI.
+To release, bump `pykap/_version.py`, add a `## X.Y.Z` section to
+`CHANGELOG.md`, and push a tag such as `v0.3.0`. The publish workflow tests,
+builds and uploads to PyPI, then creates the GitHub release from that
+CHANGELOG section (`python scripts/release_notes.py X.Y.Z` shows it), with the
+wheel and sdist attached.
 
 ---
 
