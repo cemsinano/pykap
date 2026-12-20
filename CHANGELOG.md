@@ -14,9 +14,19 @@
   (all banks, and some others) get both, and `consolidated=` picks one. The statement of changes in equity is
   not parsed yet.
 
+### Fixed
+- `get_financial_reports()` gave bank balance sheet figures for the Turkish
+  currency part only. For example, AKBNK's total assets came out as
+  2,644,107 instead of 4,197,902. Bank tables split each period into TC / FC
+  / Total, and the parser took the first column. It now uses the Total.
+- For companies that file both a consolidated and an unconsolidated report
+  per period (all banks, and others such as EKGYO and AGESA),
+  `get_financial_reports()` used whichever was filed last. It now uses the
+  consolidated one, and `consolidated=True/False` picks one explicitly.
+
 ### Changed
+- Each period from `get_financial_reports()` now has a `consolidation` key.
 - Announcement page parsing moved to `pykap/bist/_statements.py`.
-  `get_financial_reports()` returns the same results as before.
 
 ## 0.3.0 — 2026-12-19
 

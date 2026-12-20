@@ -294,37 +294,52 @@ def _statements_frame(records: list[dict]) -> pd.DataFrame:
     return df
 
 
-def _parse_financial_statement(html: str) -> dict | None:
-    """Parse the financial tables on a KAP announcement page into a flat dict.
+def _parse_flat_report(html: str) -> tuple[dict | None, str | None]:
+    """Parse a KAP announcement page into ``get_financial_reports()``'s format.
 
-    Used by ``get_financial_reports()``. Returns ``{line item: current-period
-    value}`` covering every statement on the page, or ``None`` if the page has
-    no financial tables. A line item that appears more than once (e.g. in both
-    the balance sheet and the cash-flow statement) is keyed ``label``,
-    ``label1``, ``label2`` … in page order.
+    Returns ``(results, consolidation)``. ``results`` maps every line item on
+    the page to its current-period value, or is ``None`` if the page has no
+    financial tables. For bank tables, which split each period into TC / FC /
+    Total, the Total is used. A line item that appears more than once (e.g. in
+    both the balance sheet and the cash-flow statement) is keyed ``label``,
+    ``label1``, ``label2`` … in page order. ``consolidation`` is
+    ``"consolidated"``, ``"unconsolidated"`` or ``None`` if not shown.
     """
     soup = BeautifulSoup(html, "html.parser")
-    rows = [
-        row for row in soup.find_all("tr", class_="data-input-row")
-        if "presentation-enabled" in row["class"] and any("_role_" in c for c in row["class"])
-    ]
-    if not rows:
-        return None
-
     results: dict = {}
     occurrences: Counter = Counter()
-    for row in rows:
-        label_el = row.select_one("div.multi-language-content.content-tr")
-        value_cell = row.find("td", class_="taxonomy-context-value")
-        if label_el is None or value_cell is None:
-            continue
-        label = label_el.get_text(strip=True)
-        occurrences[label] += 1
-        key = label if occurrences[label] == 1 else f"{label}{occurrences[label] - 1}"
+    consolidation = None
+    found = False
+    for table in soup.find_all("table", class_="financial-table"):
+        if consolidation is None:
+            consolidation = _table_meta(table)["consolidation"]
+        body = table.find("tbody", recursive=False) or table
+        columns = _columns(body.find_all("tr", recursive=False))
+        # The current period comes first; bank tables split it into TC / FC / Total.
+        index = next((i for i, c in enumerate(columns) if c["breakdown"] in (None, "Total")), 0)
 
-        raw = value_cell.find(attrs={"title": True})
-        if raw is not None and re.fullmatch(r"-?\d+(\.\d+)?", raw["title"]):
-            results[key] = float(raw["title"])
-        else:
-            results[key] = _parse_number(value_cell.get_text())
-    return results
+        for row in table.find_all("tr", class_="data-input-row"):
+            classes = row["class"]
+            if "presentation-enabled" not in classes or not any("_role_" in c for c in classes):
+                continue
+            found = True
+            label_el = row.select_one("div.multi-language-content.content-tr")
+            cells = row.find_all("td", class_="taxonomy-context-value")
+            if label_el is None or not cells:
+                continue
+            value_cell = cells[index] if index < len(cells) else cells[0]
+            label = label_el.get_text(strip=True)
+            occurrences[label] += 1
+            key = label if occurrences[label] == 1 else f"{label}{occurrences[label] - 1}"
+
+            raw = value_cell.find(attrs={"title": True})
+            if raw is not None and re.fullmatch(r"-?\d+(\.\d+)?", raw["title"]):
+                results[key] = float(raw["title"])
+            else:
+                results[key] = _parse_number(value_cell.get_text())
+    return (results if found else None), consolidation
+
+
+def _parse_financial_statement(html: str) -> dict | None:
+    """The ``results`` part of :func:`_parse_flat_report`."""
+    return _parse_flat_report(html)[0]

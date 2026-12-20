@@ -85,6 +85,14 @@ def test_live_bank_financial_statements():
     assert ((by_breakdown.TC + by_breakdown.FC - by_breakdown.Total).abs() <= 1).all()
 
 
+def test_live_bank_financial_reports():
+    """get_financial_reports() prefers the consolidated report and uses bank totals."""
+    reports = pykap.BISTCompany("AKBNK").get_financial_reports(fromdate="2026-10-25", todate="2026-10-30")
+    report = reports["20269Aylık"]
+    assert report["consolidation"] == "consolidated"
+    assert report["results"]["VARLIKLAR TOPLAMI"] == 4197902.0  # Total, not the TC column (2644107)
+
+
 def test_live_get_disclosures(thyao):
     assert thyao.get_disclosures("FAR")
 

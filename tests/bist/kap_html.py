@@ -138,7 +138,7 @@ def general_report(nature: str = "Konsolide", cash: str = "85290") -> str:
         data_row(BS, 7, "kap-fr_RestrictedCash", "Kısıtlı Nakit", "Restricted cash", ["1.234,5", None], level=3),
         data_row(BS, 129, "ifrs-full_Assets", "TOPLAM VARLIKLAR", "Total assets",
                  [("2583379", "2.583.379"), ("1996745", "1.996.745")], level=2),
-    ])
+    ], nature=nature)
     income = statement(IS, [
         header_row(
             context("Cari Dönem", "Current Period", "01.01.2026 - 30.09.2026"),
@@ -152,7 +152,7 @@ def general_report(nature: str = "Konsolide", cash: str = "85290") -> str:
                  [("981030", ""), ("690825", ""), ("395961", ""), ("282789", "")], level=2),
         data_row(IS, 66, "ifrs-full_BasicEarningsLossPerShare", "Pay Başına Kazanç", "Earnings per share",
                  [("0.25", "0,25"), ("0.2", "0,20"), ("0.1", "0,10"), ("0.05", "0,05")], level=2),
-    ])
+    ], nature=nature)
     cash_flow = statement(CF, [
         header_row(
             context("Cari Dönem", "Current Period", "01.01.2026 - 30.09.2026"),
@@ -166,14 +166,14 @@ def general_report(nature: str = "Konsolide", cash: str = "85290") -> str:
         data_row(CF, 203, "kap-fr_CashAndCashEquivalentsForCashFlowStatement",
                  "DÖNEM SONU NAKİT VE NAKİT BENZERLERİ", "CASH AT THE END OF THE PERIOD",
                  [("81307", ""), ("97114", "")], label_role="http://www.mkk.com.tr/2015/role/mkkperiodendLabel"),
-    ])
+    ], nature=nature)
     # A matrix of equity components: no period headers, so it is skipped.
     equity = statement(EQ, [
         '<tr><td colspan="3" rowspan="6"></td></tr>',
         '<tr><td class="taxonomy-dimensional-header-cell" colspan="20">Özkaynaklar</td></tr>',
         data_row(EQ, 9, "ifrs-full_Equity", "Dönem Başı Bakiyeler", "Opening balance",
                  [("1380", ""), ("1124", "")], label_role="http://www.xbrl.org/2003/role/periodStartLabel"),
-    ])
+    ], nature=nature)
     return page(balance_sheet, income, cash_flow, equity)
 
 

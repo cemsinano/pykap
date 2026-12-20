@@ -18,6 +18,7 @@ from ._statements import (  # noqa: F401  (_parse_number is re-exported for comp
     STATEMENT_TYPES,
     _parse_financial_statement,
     _parse_financial_tables,
+    _parse_flat_report,
     _parse_number,
     _statements_frame,
 )
@@ -257,25 +258,29 @@ class BISTCompany(object):
         self,
         fromdate: date | datetime | str | None = None,
         todate: date | datetime | str | None = None,
+        consolidated: bool | None = None,
     ) -> dict:
         """Fetch and parse the financial reports published in a date range.
 
         Args:
             fromdate: Start of the window. Defaults to 365 days before ``todate``.
             todate: End of the window. Defaults to today.
+            consolidated: Some companies (all banks, and others such as
+                EKGYO) file both a consolidated and an unconsolidated report
+                for each period. ``None`` uses the consolidated one where both
+                exist; ``True`` keeps only consolidated reports and ``False``
+                only unconsolidated ones.
 
         Returns:
             A dict keyed by period string (e.g. ``'2023Yıllık'``), where each
-            value is a dict containing ``year``, ``term``, ``disc_ind``, and
-            ``results`` (the parsed financial line items). If a period was
-            filed more than once (e.g. a correction), the newest filing is used.
+            value is a dict containing ``year``, ``term``, ``disc_ind``,
+            ``consolidation`` (``'consolidated'`` or ``'unconsolidated'``)
+            and ``results`` (the current-period value of each line item; for
+            banks' TC / FC / Total columns, the Total). If a period was filed
+            more than once (e.g. a correction), the newest filing is used.
 
-        Note:
-            Some companies (all banks, and others such as EKGYO) file
-            consolidated and unconsolidated reports for the same period;
-            only the newer of the two is kept here. Use
-            :meth:`get_financial_statements` to get both, with labels in both
-            languages, all period columns and the presentation unit.
+        See :meth:`get_financial_statements` for the same data as a table,
+        with prior periods, English labels and the presentation unit.
         """
         fin_reports: dict = {}
         disclosures = self.get_historical_disclosure_list(
@@ -283,13 +288,21 @@ class BISTCompany(object):
         )
         for disclosure in disclosures:  # newest first
             period, term = _period_key(disclosure)
-            if period in fin_reports:
+            kept = fin_reports.get(period)
+            if kept is not None and (consolidated is not None or kept['consolidation'] == 'consolidated'):
+                continue  # already have the newest filing of the preferred kind
+            index = disclosure['disclosureIndex']
+            results, consolidation = _parse_flat_report(self._get_announcement_html(index))
+            if consolidated is not None and (consolidation == 'consolidated') != consolidated:
                 continue
+            if kept is not None and consolidation != 'consolidated':
+                continue  # an older filing that is no better than the one kept
             fin_reports[period] = {
                 'year': disclosure['year'],
                 'term': term,
-                'disc_ind': disclosure['disclosureIndex'],
-                'results': self._get_announcement(disclosure['disclosureIndex']),
+                'disc_ind': index,
+                'consolidation': consolidation,
+                'results': results,
             }
         self.financial_reports = fin_reports
         return fin_reports

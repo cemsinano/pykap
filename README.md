@@ -194,9 +194,14 @@ fin = comp.get_financial_reports(fromdate='2022-01-01')   # default: last 365 da
 statements. A label that appears in more than one statement is keyed
 `label`, `label1`, `label2`, … in page order. This is the format of earlier
 pykap versions. `get_financial_statements()` gives the same data with prior
-periods, English labels and units. For companies that file both a
-consolidated and an unconsolidated report (all banks, and some others), it
-also returns both, where this method keeps only the newer of the two.
+periods, English labels and units.
+
+Where a company files both a consolidated and an unconsolidated report for a
+period (all banks, and some others), the consolidated one is used. Each
+period's `consolidation` says which one you got, and `consolidated=False`
+asks for the unconsolidated reports instead. For bank balance sheets, which
+split each value into Turkish currency, foreign currency and total, `results`
+holds the total.
 
 #### Save operating review PDFs
 
