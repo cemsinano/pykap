@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 — 2026-12-20
 
 ### Added
 - Investment funds, in `pykap.investment_funds`:
