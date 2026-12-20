@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — 2026-12-19
 
 ### Added
 - `pykap.get_disclosure_list()` lists everything published on KAP in a date
