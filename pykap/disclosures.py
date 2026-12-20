@@ -13,7 +13,7 @@ from bs4 import BeautifulSoup
 from . import _http
 from .get_general_info import get_general_info
 
-__all__ = ["get_disclosure_list", "get_disclosure", "download_attachments"]
+__all__ = ["get_disclosure_list", "get_disclosure", "download_attachments", "download_file"]
 
 logger = logging.getLogger(__name__)
 
@@ -84,17 +84,22 @@ def _date_windows(start: date, end: date, max_days: int = MAX_QUERY_DAYS) -> Ite
         window_end = window_start - timedelta(days=1)
 
 
-def _resolve_subjects(subject: str | Iterable[str] | None) -> list[str]:
+def _resolve_subjects(
+    subject: str | Iterable[str] | None,
+    aliases: dict[str, str] | None = None,
+    subjects_hint: str = "pykap.get_disclosure_subjects()",
+) -> list[str]:
     if subject is None:
         return []
+    aliases = SUBJECT_ALIASES if aliases is None else aliases
     items = [subject] if isinstance(subject, str) else list(subject)
     resolved = []
     for item in items:
-        oid = SUBJECT_ALIASES.get(item.strip().lower(), item.strip())
+        oid = aliases.get(item.strip().lower(), item.strip())
         if not _OID_RE.match(oid):
             raise ValueError(
-                f"Invalid subject {item!r}: pass a subject OID (see pykap.get_disclosure_subjects()), "
-                f"one of {sorted(SUBJECT_ALIASES)}, or None for all subjects."
+                f"Invalid subject {item!r}: pass a subject OID (see {subjects_hint}), "
+                f"one of {sorted(aliases)}, or None for all subjects."
             )
         resolved.append(oid)
     return resolved
@@ -140,23 +145,15 @@ def _publish_day(disclosure: dict) -> date | None:
 # Search
 # ---------------------------------------------------------------------------
 
-def _query_disclosures(
-    start: date,
-    end: date,
-    *,
-    disclosure_class: str | None = None,
-    subjects: list[str] = (),
-    member_oids: list[str] = (),
-    what: str = "fetch disclosures",
-) -> list[dict]:
-    """Search KAP's disclosures, working around its two limits.
+def _search(path: str, criteria: dict, start: date, end: date, *, what: str) -> list[dict]:
+    """POST a disclosure search to ``path`` for every date in ``[start, end]``.
 
-    A single query may span at most 365 days and returns at most the newest
-    2000 matches. Longer ranges are split; when a query comes back full, the
-    days it covered completely are kept and the remaining older days are
-    queried again. Results are newest first, without duplicates.
+    KAP's searches accept at most 365 days per query and return at most the
+    newest 2000 matches. Longer ranges are split; when a query comes back
+    full, the days it covered completely are kept and the remaining older
+    days are queried again. ``criteria`` is the request body without dates.
+    Results are newest first, without duplicates.
     """
-    _resolve_disclosure_class(disclosure_class)  # fail before the first request
     results: list[dict] = []
     seen: set = set()
 
@@ -169,20 +166,8 @@ def _query_disclosures(
 
     for window_start, window_end in _date_windows(start, end):
         while True:
-            payload = {
-                "fromDate": window_start.isoformat(),
-                "toDate": window_end.isoformat(),
-                "disclosureClass": _resolve_disclosure_class(disclosure_class),
-                "subjectList": list(subjects),
-                "mkkMemberOidList": list(member_oids),
-                "inactiveMkkMemberOidList": [],
-                "bdkMemberOidList": [],
-                "fromSrc": False,
-                "disclosureIndexList": [],
-            }
-            items = _http.post(
-                _SEARCH_PATH, json=payload, what=f"{what} ({window_start} to {window_end})"
-            ).json()
+            payload = {"fromDate": window_start.isoformat(), "toDate": window_end.isoformat(), **criteria}
+            items = _http.post(path, json=payload, what=f"{what} ({window_start} to {window_end})").json()
             if len(items) < MAX_QUERY_RESULTS:
                 keep(items)
                 break
@@ -203,6 +188,28 @@ def _query_disclosures(
     return results
 
 
+def _query_disclosures(
+    start: date,
+    end: date,
+    *,
+    disclosure_class: str | None = None,
+    subjects: list[str] = (),
+    member_oids: list[str] = (),
+    what: str = "fetch disclosures",
+) -> list[dict]:
+    """Search the disclosures of KAP members (companies and others, not funds)."""
+    criteria = {
+        "disclosureClass": _resolve_disclosure_class(disclosure_class),
+        "subjectList": list(subjects),
+        "mkkMemberOidList": list(member_oids),
+        "inactiveMkkMemberOidList": [],
+        "bdkMemberOidList": [],
+        "fromSrc": False,
+        "disclosureIndexList": [],
+    }
+    return _search(_SEARCH_PATH, criteria, start, end, what=what)
+
+
 def get_disclosure_list(
     fromdate: date | datetime | str | None = None,
     todate: date | datetime | str | None = None,
@@ -213,7 +220,9 @@ def get_disclosure_list(
     """List the disclosures published on KAP in a date range, across all members.
 
     This is KAP's disclosure feed: every company (and other KAP member, such
-    as brokerages and unlisted banks) unless ``tickers`` narrows it down. Any
+    as brokerages and unlisted banks) unless ``tickers`` narrows it down.
+    Investment funds' disclosures are listed separately, by
+    :func:`pykap.get_fund_disclosure_list`. Any
     date range and result size is accepted: KAP refuses queries longer than
     365 days and silently returns only the newest 2000 results, so larger
     queries are made in several requests.
@@ -300,7 +309,10 @@ def _text_blocks(soup: BeautifulSoup) -> tuple[str | None, str | None]:
                 language = "en" if "content-en" in classes else "tr"
             else:
                 language = languages.get(number) or ("tr" if position == 0 else "en")
-            text = cell.get_text("\n", strip=True)
+            # The value sits in div.text-block-value; some cells also carry the
+            # leftover markup of KAP's text editor (its dialogs and shortcuts).
+            value = cell.select_one(".text-block-value") or cell
+            text = value.get_text("\n", strip=True)
             if text:
                 texts[language].append(text)
     return ("\n\n".join(texts["tr"]) or None), ("\n\n".join(texts["en"]) or None)
@@ -324,7 +336,9 @@ def get_disclosure(disclosure_index: int | str) -> dict:
           English, from the template's text fields, or ``None`` if it has
           none (e.g. financial reports and tabular forms).
         - ``attachments``: a list of ``{"fileName", "fileExtension",
-          "objId", "url"}``; :func:`download_attachments` saves them.
+          "objId", "url"}``. :func:`download_attachments` saves them all and
+          :func:`download_file` one; a plain download of ``url`` gives the
+          file wrapped in KAP's Java serialization.
         - ``html``: the body as KAP renders it, for tabular content.
 
     Raises:
@@ -379,6 +393,43 @@ def _download_file(obj_id: str, what: str) -> tuple[bytes, str | None]:
     """Download an attachment; return its bytes and the Content-Type."""
     response = _http.get(_FILE_PATH.format(obj_id=obj_id), what=what, timeout=120)
     return _unwrap_java_byte_array(response.content), response.headers.get("Content-Type")
+
+
+_FILE_ID_RE = re.compile(r"(?:/api/file/download/)?([0-9A-Za-z]{32})/?$")
+
+
+def download_file(url_or_id: str, path: str | os.PathLike | None = None) -> bytes | str:
+    """Download one file from KAP: an attachment or a fund document.
+
+    KAP serves files wrapped in Java serialization, even when it labels them
+    as PDF, so a plain download of the URL gives a damaged file. This removes
+    the wrapper.
+
+    Args:
+        url_or_id: A file's ``url`` (from :func:`get_disclosure` or
+            :meth:`pykap.Fund.get_documents`) or its 32-character ID.
+        path: Where to save it. If omitted, the bytes are returned instead.
+
+    Returns:
+        The file's bytes, or ``path`` as a string once saved.
+
+    Raises:
+        ValueError: If ``url_or_id`` is not a KAP file URL or ID.
+        KAPRequestError: If KAP cannot be reached.
+    """
+    match = _FILE_ID_RE.search(str(url_or_id).strip())
+    if not match:
+        raise ValueError(f"Not a KAP file URL or ID: {url_or_id!r}")
+    content, _ = _download_file(match.group(1), what="download a file")
+    if path is None:
+        return content
+    target = os.fspath(path)
+    directory = os.path.dirname(target)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    with open(target, "wb") as f:
+        f.write(content)
+    return target
 
 
 def _safe_filename(name: str) -> str:

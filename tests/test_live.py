@@ -143,3 +143,41 @@ def test_live_download_attachments(tmp_path):
     for path in paths:
         with open(path, "rb") as f:
             assert f.read(5) == b"%PDF-"
+
+
+def test_live_disclosure_subjects_companies_and_funds():
+    company = {s["subjectOid"] for s in pykap.get_disclosure_subjects("FR")}
+    funds = {s["subjectOid"] for s in pykap.get_disclosure_subjects("DG", funds=True)}
+    assert "4028328c594bfdca01594c0af9aa0057" in company  # Finansal Rapor, the one pykap uses
+    assert pykap.FUND_SUBJECT_ALIASES["portfolio report"] in funds
+
+
+def test_live_fund_list():
+    etfs = pykap.get_fund_list("BYF", include_liquidated=True)
+    codes = [f["code"] for f in etfs]
+    assert len(codes) > 20 and len(set(codes)) == len(codes)
+    assert {f["fund_type"] for f in etfs} == {"BYF"}
+    assert {True, False} == {f["active"] for f in etfs}
+
+
+def test_live_fund():
+    fund = pykap.Fund("AFT")  # Ak Portföy Yeni Teknolojiler, a long-standing mutual fund
+    assert (fund.fund_type, fund.active) == ("YF", True)
+    assert fund.get_info()["ISIN Code"].startswith("TR")
+    documents = fund.get_documents()
+    prospectus = next(d for d in documents if d["document"] == "prospectus")
+    assert pykap.download_file(prospectus["url"])[:5] == b"%PDF-"
+
+    reports = fund.get_disclosure_list("2026-01-01", "2026-12-18", subject="portfolio report")
+    assert len(reports) == 12  # monthly
+    assert {d["fundCode"] for d in reports} == {"AFT"}
+
+
+def test_live_fund_disclosures():
+    # One active mutual fund, one pension fund and one liquidated fund (DRS,
+    # liquidated in 2026): three types of query, merged newest first.
+    items = pykap.get_fund_disclosure_list("2026-01-01", "2026-12-18", funds=["AFT", "EAE", "DRS"])
+    assert {"AFT", "EAE", "DRS"} <= {d["fundCode"] for d in items}
+    feed = pykap.get_fund_disclosure_list("2026-11-01", "2026-12-18")  # more than 2000: pykap pages
+    indexes = [d["disclosureIndex"] for d in feed]
+    assert len(feed) > 2000 and len(set(indexes)) == len(indexes)
