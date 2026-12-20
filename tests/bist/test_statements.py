@@ -6,9 +6,12 @@ from datetime import date
 import pandas as pd
 import pytest
 
+from bs4 import BeautifulSoup
+
 from pykap.bist._statements import (
     STATEMENT_COLUMNS,
     _column_key,
+    _equity_components,
     _parse_financial_tables,
     _statements_frame,
 )
@@ -99,8 +102,50 @@ def test_cash_flow_opening_and_closing_balances_are_dated(general):
     assert {r["statement"] for r in cash} == {"cash_flow"}
 
 
-def test_statement_of_changes_in_equity_is_skipped(general):
-    assert {r["statement"] for r in general} == {"balance_sheet", "income_statement", "cash_flow"}
+def test_all_statements_are_parsed(general):
+    assert {r["statement"] for r in general} == {"balance_sheet", "income_statement", "cash_flow", "equity"}
+
+
+def test_equity_components():
+    rows = BeautifulSoup("<table><tbody>" + "".join(kap_html.equity_rows()) + "</tbody></table>",
+                         "html.parser").find("tbody").find_all("tr", recursive=False)
+    assert _equity_components(rows) == {
+        4: "Issued Capital",
+        5: "Treasury Shares",
+        6: "OCI not reclassified / Exchange Differences on Translation",  # repeated name: group prefix
+        7: "OCI not reclassified",                                         # group total
+        8: "OCI reclassified / Exchange Differences on Translation",
+        9: "OCI reclassified",
+        10: "Equity attributable to owners of parent",                     # "[member]" dropped
+        11: "Non-controlling interests",
+        12: "Equity",
+    }
+
+
+def test_equity_statement_records(general):
+    equity = [r for r in general if r["statement"] == "equity"]
+    total = [r for r in equity if r["breakdown"] == "Equity"]
+    assert [(r["column"], r["label_en"], r["period_start"], r["period_end"], r["value"]) for r in total] == [
+        ("prior", "Equity at beginning of period", None, date(2024, 12, 31), 680012.0),
+        ("prior", "Profit (loss)", date(2025, 1, 1), date(2025, 9, 30), 163939.0),
+        ("prior", "Equity at end of period", None, date(2025, 9, 30), 843951.0),
+        ("current", "Equity at beginning of period", None, date(2025, 12, 31), 911256.0),
+        ("current", "Profit (loss)", date(2026, 1, 1), date(2026, 9, 30), 223793.0),
+        ("current", "Equity at end of period", None, date(2026, 9, 30), 1135049.0),
+    ]
+    opening = [r for r in equity if r["line"] == 42]
+    assert {r["breakdown"]: r["value"] for r in opening} == {
+        "Issued Capital": 1380.0,
+        "OCI not reclassified / Exchange Differences on Translation": 5.0,
+        "OCI not reclassified": 5.0,
+        "OCI reclassified / Exchange Differences on Translation": -3.0,
+        "OCI reclassified": -3.0,
+        "Equity attributable to owners of parent": 911236.0,
+        "Non-controlling interests": 20.0,
+        "Equity": 911256.0,
+    }
+    assert {r["concept"] for r in opening} == {"ifrs-full_Equity"}
+    assert {(r["consolidation"], r["currency"], r["scale"]) for r in equity} == {("consolidated", "TL", 1_000_000)}
 
 
 def test_bank_tables_have_currency_breakdown(bank):
@@ -163,8 +208,13 @@ def test_statements_frame_columns_and_types(general):
     assert pd.api.types.is_datetime64_any_dtype(df["period_end"])
     assert pd.api.types.is_datetime64_any_dtype(df["period_start"])
     assert df["publish_date"].iloc[0] == pd.Timestamp("2026-11-04 08:00:18")
-    # Balances have no start date: the balance sheet and the cash-flow opening/closing cash.
-    balances = (df.statement == "balance_sheet") | (df.concept == "kap-fr_CashAndCashEquivalentsForCashFlowStatement")
+    # Balances have no start date: the balance sheet, the cash-flow opening/closing
+    # cash and the equity statement's opening/closing equity.
+    balances = (
+        (df.statement == "balance_sheet")
+        | (df.concept == "kap-fr_CashAndCashEquivalentsForCashFlowStatement")
+        | ((df.statement == "equity") & (df.concept == "ifrs-full_Equity"))
+    )
     assert df.loc[balances, "period_start"].isna().all()
     assert df.loc[~balances, "period_start"].notna().all()
 

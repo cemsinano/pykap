@@ -313,7 +313,7 @@ def test_get_financial_statements(thyao):
     assert (cash.year, cash.term, cash.disclosure_index) == (2026, "9 Aylık", 1691983)
     assert cash.publish_date == pd.Timestamp("2026-11-04 08:00:18")
     assert (cash.value, cash.period_end) == (85290.0, pd.Timestamp("2026-09-30"))
-    assert set(df.statement) == {"balance_sheet", "income_statement", "cash_flow"}
+    assert set(df.statement) == {"balance_sheet", "income_statement", "cash_flow", "equity"}
 
 
 def test_get_financial_statements_filters_statements(thyao):

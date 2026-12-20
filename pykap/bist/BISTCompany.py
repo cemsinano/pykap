@@ -330,9 +330,9 @@ class BISTCompany(object):
             todate: End of the window. Defaults to today.
             statement: Keep only these statements: one name or a list of
                 ``"balance_sheet"``, ``"income_statement"``,
-                ``"comprehensive_income"``, ``"cash_flow"``,
-                ``"off_balance_sheet"`` (banks) or ``"other"``. ``None``
-                keeps all. The statement of changes in equity is not parsed.
+                ``"comprehensive_income"``, ``"cash_flow"``, ``"equity"``
+                (statement of changes in equity), ``"off_balance_sheet"``
+                (banks) or ``"other"``. ``None`` keeps all.
             consolidated: ``True`` for consolidated reports only, ``False``
                 for unconsolidated only, ``None`` for both. Most companies
                 file one or the other; banks and some others file both.
@@ -358,14 +358,19 @@ class BISTCompany(object):
             - ``footnote``: the note reference, if any.
             - ``column``: the period column, e.g. ``"current"``, ``"prior"``,
               ``"current_3m"``, ``"prior_3m"``.
-            - ``breakdown``: for bank balance sheets, ``"TC"``, ``"FC"`` or
-              ``"Total"`` (Turkish currency, foreign currency, total);
-              otherwise ``None``.
+            - ``breakdown``: a further split of the value, or ``None``. In
+              bank balance sheets, ``"TC"``, ``"FC"`` or ``"Total"``
+              (Turkish currency, foreign currency, total). In the statement
+              of changes in equity, the equity component (e.g.
+              ``"Issued Capital"``, ``"Retained Earnings"``, or the total,
+              ``"Equity"``); a name used under two groups is prefixed with
+              its group, as in ``"<group> / <component>"``.
             - ``period_start``, ``period_end``: the period the value covers;
               ``period_start`` is ``NaT`` for balances (point-in-time values),
-              including the opening and closing cash of the cash-flow
-              statement, which are dated the day before the period starts
-              and at its end.
+              including opening and closing balances (cash in the cash
+              flow statement, equity in the statement of changes in equity),
+              which are dated the day before the period starts and at its
+              end.
             - ``value``: the number as presented.
             - ``currency``, ``scale``: the presentation unit; multiply
               ``value`` by ``scale`` for full currency units (KAP shows

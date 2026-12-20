@@ -10,9 +10,10 @@
   dates, the indentation level, the footnote reference, and the presentation
   unit (`currency`, `scale`). It covers the general, bank and insurance
   templates, including banks' TC / FC / Total columns and off-balance-sheet
-  table. Companies that file both consolidated and unconsolidated reports
-  (all banks, and some others) get both, and `consolidated=` picks one. The statement of changes in equity is
-  not parsed yet.
+  table. The statement of changes in equity is parsed too, with each equity
+  component in the `breakdown` column. Companies that file both consolidated
+  and unconsolidated reports (all banks, and some others) get both, and
+  `consolidated=` picks one.
 
 ### Fixed
 - `get_financial_reports()` gave bank balance sheet figures for the Turkish

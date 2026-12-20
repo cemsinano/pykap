@@ -12,7 +12,7 @@ import logging
 import re
 from collections import Counter
 from datetime import date, datetime, timedelta
-from typing import Iterable
+from typing import Iterable, Iterator
 
 import pandas as pd
 from bs4 import BeautifulSoup, Tag
@@ -57,6 +57,12 @@ _ROW_NUMBER_RE = re.compile(r"_role_\d+-row-(\d+)$")
 _DATE_RE = re.compile(r"\d{2}\.\d{2}\.\d{4}")
 _RAW_NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
 _UNIT_RE = re.compile(r"^(?:(\d{1,3}(?:\.\d{3})*)\s+)?(\S+)$")
+# Statement of changes in equity: header and value cells name their column.
+_COMPONENT_INDEX_RE = re.compile(r"^col-index-(\d+)$")
+_GROUP_TOTAL_INDEX_RE = re.compile(r"^col-abstract-index-(\d+)$")
+_GROUP_START_RE = re.compile(r"^span-index-(\d+)$")
+_VALUE_ORDER_RE = re.compile(r"^col-order-class-(\d+)$")
+_MEMBER_SUFFIX_RE = re.compile(r"\s*\[member\]\s*$")
 
 
 # ---------------------------------------------------------------------------
@@ -162,6 +168,48 @@ def _columns(rows: list[Tag]) -> list[dict]:
     return columns
 
 
+def _equity_components(rows: list[Tag]) -> dict[int, str]:
+    """Map the value columns of a statement of changes in equity to components.
+
+    The header is a tree of equity components spread over several rows, and
+    each cell names its column: ``col-index-N`` for a component,
+    ``span-index-M`` for a group covering columns M+1 to A, and, right after
+    the group, ``col-abstract-index-A`` for the group's total column.
+    Component names that repeat (e.g. "Exchange Differences on Translation"
+    under two groups) are prefixed with their group: "Group / Component".
+    Returns ``{column number: component}``, or an empty dict for any other
+    kind of table.
+    """
+    def name(cell: Tag) -> str:
+        tr_text, en_text = _texts(cell)
+        return _MEMBER_SUFFIX_RE.sub("", en_text or tr_text).strip()
+
+    components: dict[int, str] = {}
+    groups: list[tuple[int, int, str]] = []  # (column before the first, total column, name)
+    for row in rows:
+        group = None  # (start, name) of the last group cell seen in this row
+        for cell in row.find_all("td", recursive=False):
+            classes = cell.get("class") or []
+            component = _first_match(_COMPONENT_INDEX_RE, classes)
+            total = _first_match(_GROUP_TOTAL_INDEX_RE, classes)
+            start = _first_match(_GROUP_START_RE, classes)
+            if component is not None:
+                components[int(component)] = name(cell)
+            elif total is not None and group is not None:
+                components[int(total)] = group[1]
+                groups.append((group[0], int(total), group[1]))
+            if start is not None:
+                group = (int(start), name(cell))
+
+    repeated = {n for n, count in Counter(components.values()).items() if count > 1}
+    for column, component in list(components.items()):
+        enclosing = [g for g in groups if g[0] < column < g[1]]
+        if component in repeated and enclosing:
+            parent = min(enclosing, key=lambda g: g[1] - g[0])
+            components[column] = f"{parent[2]} / {component}"
+    return components
+
+
 def _table_meta(table: Tag) -> dict:
     """Read the presentation unit and consolidation shown above a table."""
     header = table.find_previous_sibling("table", class_="financial-header-table")
@@ -225,6 +273,83 @@ def _first_match(pattern: re.Pattern, classes: Iterable[str]) -> str | None:
 # Parsers
 # ---------------------------------------------------------------------------
 
+def _row_info(row: Tag, title_cell: Tag, table_info: dict) -> tuple[dict, str]:
+    """Describe a data row; also return its label role (e.g. 'periodstartlabel')."""
+    line = _first_match(_ROW_NUMBER_RE, row.get("class") or [])
+    name_el = row.find(class_="taxonomy-field-name")
+    # "ifrs-full_Equity|http://www.xbrl.org/2003/role/periodStartLabel"
+    concept, _, label_role = (name_el.get_text(strip=True) if name_el else "").partition("|")
+    footnote_el = row.find("td", class_="taxonomy-footnote-cell", recursive=False)
+    label, label_en = _texts(title_cell)
+    info = {
+        **table_info,
+        "line": int(line) if line else None,
+        "concept": concept or None,
+        "label": label,
+        "label_en": label_en,
+        "level": len(title_cell.select("span.space")),
+        "footnote": (footnote_el.get_text(" ", strip=True) if footnote_el else "") or None,
+    }
+    return info, label_role.rsplit("/", 1)[-1].lower()
+
+
+def _data_rows(rows: list[Tag]) -> Iterator[tuple[Tag, Tag]]:
+    """Yield ``(row, title cell)`` for the rows the company filled in."""
+    for row in rows:
+        classes = row.get("class") or []
+        if "data-input-row" not in classes or "presentation-enabled" not in classes:
+            continue
+        title_cell = row.find("td", class_="taxonomy-field-title", recursive=False)
+        if title_cell is not None:
+            yield row, title_cell
+
+
+def _period_table_records(role: str | None, rows: list[Tag], columns: list[dict], table_info: dict) -> list[dict]:
+    """Records of a table whose value columns are periods (all but equity)."""
+    records = []
+    for row, title_cell in _data_rows(rows):
+        cells = row.find_all("td", class_="taxonomy-context-value", recursive=False)
+        if len(cells) != len(columns):
+            logger.warning(
+                "Skipping a row of table role %s: %d values for %d columns",
+                role, len(cells), len(columns),
+            )
+            continue
+        info, label_role = _row_info(row, title_cell, table_info)
+        for column, cell in zip(columns, cells):
+            value = _cell_value(cell)
+            if value is not None:
+                records.append({**info, **_instant(column, label_role), "value": value})
+    return records
+
+
+def _equity_table_records(rows: list[Tag], components: dict[int, str], table_info: dict) -> list[dict]:
+    """Records of a statement of changes in equity.
+
+    Its value columns are equity components (the ``breakdown``); periods are
+    blocks of rows, each opened by a row with a ``taxonomy-context-cell``.
+    """
+    records = []
+    context = None
+    for row in rows:
+        context_cell = row.find("td", class_="taxonomy-context-cell", recursive=False)
+        if context_cell is not None:
+            context = _context(context_cell)
+            continue
+        if context is None:
+            continue
+        for data_row, title_cell in _data_rows([row]):
+            info, label_role = _row_info(data_row, title_cell, table_info)
+            for cell in data_row.find_all("td", class_="taxonomy-context-value", recursive=False):
+                order = _first_match(_VALUE_ORDER_RE, cell.get("class") or [])
+                component = components.get(int(order)) if order else None
+                value = _cell_value(cell) if component else None
+                if value is not None:
+                    column = {**context, "breakdown": component}
+                    records.append({**info, **_instant(column, label_role), "value": value})
+    return records
+
+
 def _parse_financial_tables(html: str) -> list[dict]:
     """Parse every statement on a KAP announcement page into tidy records.
 
@@ -232,8 +357,8 @@ def _parse_financial_tables(html: str) -> list[dict]:
     ``currency``, ``scale``, ``statement``, ``line``, ``concept``, ``label``,
     ``label_en``, ``level``, ``footnote``, ``column``, ``breakdown``,
     ``period_start``, ``period_end`` and ``value``. Rows the company left
-    empty (``presentation-disabled``), headings and the statement of changes
-    in equity are skipped. Returns an empty list if the page has no tables.
+    empty (``presentation-disabled``) and headings are skipped. Returns an
+    empty list if the page has no tables.
     """
     soup = BeautifulSoup(html, "html.parser")
     records: list[dict] = []
@@ -241,47 +366,17 @@ def _parse_financial_tables(html: str) -> list[dict]:
         role = _first_match(_TABLE_ROLE_RE, table.get("class") or [])
         body = table.find("tbody", recursive=False) or table
         rows = body.find_all("tr", recursive=False)
-        columns = _columns(rows)
-        if not columns:
-            logger.debug("Skipping table role %s: it has no period columns", role)
-            continue
         table_info = {**_table_meta(table), "statement": _statement_type(role, rows)}
 
-        for row in rows:
-            classes = row.get("class") or []
-            if "data-input-row" not in classes or "presentation-enabled" not in classes:
-                continue
-            title_cell = row.find("td", class_="taxonomy-field-title", recursive=False)
-            if title_cell is None:
-                continue
-            cells = row.find_all("td", class_="taxonomy-context-value", recursive=False)
-            if len(cells) != len(columns):
-                logger.warning(
-                    "Skipping a row of table role %s: %d values for %d columns",
-                    role, len(cells), len(columns),
-                )
-                continue
-
-            line = _first_match(_ROW_NUMBER_RE, classes)
-            name_el = row.find(class_="taxonomy-field-name")
-            # "ifrs-full_Equity|http://www.xbrl.org/2003/role/periodStartLabel"
-            concept, _, label_role = (name_el.get_text(strip=True) if name_el else "").partition("|")
-            label_role = label_role.rsplit("/", 1)[-1].lower()
-            footnote_el = row.find("td", class_="taxonomy-footnote-cell", recursive=False)
-            label, label_en = _texts(title_cell)
-            row_info = {
-                **table_info,
-                "line": int(line) if line else None,
-                "concept": concept or None,
-                "label": label,
-                "label_en": label_en,
-                "level": len(title_cell.select("span.space")),
-                "footnote": (footnote_el.get_text(" ", strip=True) if footnote_el else "") or None,
-            }
-            for column, cell in zip(columns, cells):
-                value = _cell_value(cell)
-                if value is not None:
-                    records.append({**row_info, **_instant(column, label_role), "value": value})
+        columns = _columns(rows)
+        if columns:
+            records.extend(_period_table_records(role, rows, columns, table_info))
+            continue
+        components = _equity_components(rows)
+        if components:
+            records.extend(_equity_table_records(rows, components, table_info))
+        else:
+            logger.debug("Skipping table role %s: no period or component columns", role)
     return records
 
 

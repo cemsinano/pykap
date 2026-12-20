@@ -142,7 +142,8 @@ df = thy.get_financial_statements(fromdate='2024-01-01')   # default: last 365 d
 ```
 
 You get one pandas row per reported value, covering the balance sheet, income
-statement and cash flow statement (plus the off-balance-sheet table for banks):
+statement, cash flow statement and statement of changes in equity (plus the
+off-balance-sheet table for banks):
 
 ```
    year     term      statement                             concept                   label_en   column period_end     value
@@ -180,7 +181,18 @@ A few points:
   you get both, and `consolidated=True` or `False` picks one. Bank
   balance sheets split each value into `breakdown` `TC`, `FC` and `Total`
   (Turkish currency, foreign currency, total).
-- **Not parsed yet:** the statement of changes in equity.
+- **Equity statement:** in the statement of changes in equity, `breakdown`
+  is the equity component:
+
+  ```python
+  eq = df[(df.statement == 'equity') & (df.column == 'current') & (df.year == 2026) & (df.term == '9 Aylık')]
+  eq.pivot_table(index='label_en', columns='breakdown', values='value', sort=False)
+  # (excerpt)
+  # breakdown                      Issued Capital  Retained Earnings     Equity
+  # Equity at beginning of period          1380.0           450634.0   911256.0
+  # Profit (loss)                             0.0            80330.0    80228.0
+  # Equity at end of period                1380.0           530655.0  1135049.0
+  ```
 
 #### Financial reports (flat dict)
 

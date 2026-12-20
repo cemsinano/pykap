@@ -73,6 +73,12 @@ def test_live_financial_statements(thyao):
     assert set(revenue.column) >= {"current", "prior"}
     assert set(revenue[revenue.column == "current"].period_start) == {pd.Timestamp("2025-01-01")}
 
+    # The statement of changes in equity closes at the balance sheet's total equity.
+    equity = df[(df.statement == "equity") & (df.concept == "ifrs-full_Equity") & (df.breakdown == "Equity")]
+    closing = equity[equity.period_end == pd.Timestamp("2025-12-31")]
+    assert closing.value.tolist() == [bs.loc["ifrs-full_Equity", "value"]]
+    assert {"Issued Capital", "Retained Earnings", "Non-controlling interests"} <= set(df.breakdown.dropna())
+
 
 def test_live_bank_financial_statements():
     """AKBNK's 9-month 2026 reports (2026-10-27): consolidated and unconsolidated, TC/FC/Total."""

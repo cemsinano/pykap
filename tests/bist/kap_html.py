@@ -167,14 +167,98 @@ def general_report(nature: str = "Konsolide", cash: str = "85290") -> str:
                  "DÖNEM SONU NAKİT VE NAKİT BENZERLERİ", "CASH AT THE END OF THE PERIOD",
                  [("81307", ""), ("97114", "")], label_role="http://www.mkk.com.tr/2015/role/mkkperiodendLabel"),
     ], nature=nature)
-    # A matrix of equity components: no period headers, so it is skipped.
-    equity = statement(EQ, [
-        '<tr><td colspan="3" rowspan="6"></td></tr>',
-        '<tr><td class="taxonomy-dimensional-header-cell" colspan="20">Özkaynaklar</td></tr>',
-        data_row(EQ, 9, "ifrs-full_Equity", "Dönem Başı Bakiyeler", "Opening balance",
-                 [("1380", ""), ("1124", "")], label_role="http://www.xbrl.org/2003/role/periodStartLabel"),
-    ], nature=nature)
+    equity = statement(EQ, equity_rows(), nature=nature)
     return page(balance_sheet, income, cash_flow, equity)
+
+
+# Statement of changes in equity: columns are equity components, numbered 4-12.
+#   Equity (total: 12)
+#     Equity attributable to owners of parent (total: 10)
+#       4 Issued Capital, 5 Treasury Shares (unused, hidden)
+#       OCI not reclassified (total: 7): 6 Exchange Differences on Translation
+#       OCI reclassified (total: 9):     8 Exchange Differences on Translation
+#     11 Non-controlling interests
+EQUITY_COLUMNS = range(4, 13)
+HIDDEN_EQUITY_COLUMNS = {5}
+
+
+def _dim(tr: str, en: str, classes: str, rowspan: int | None = None) -> str:
+    hidden = ' style="display:none"' if "display-none" in classes else ""
+    span = f' rowspan="{rowspan}"' if rowspan else ""
+    return f'<td class="taxonomy-dimensional-header-cell {classes}"{span}{hidden}><div>{_ml(tr, en)}</div></td>'
+
+
+def _total(index: int, parent: int, rowspan: int) -> str:
+    return (
+        f'<td class="taxonomy-dimensional-header-abstract-cell taxonomy-dimensional-header-last-cell '
+        f'col-abstract-index-{index} abstract-parent-{parent}" rowspan="{rowspan}"></td>'
+    )
+
+
+def equity_context(tr: str, en: str, dates: str) -> str:
+    return (
+        '<tr><td></td><td class="taxonomy-context-cell" rowspan="4">'
+        f'<div>{_ml(f"{tr}<br/>{dates}", f"{en}<br/>{dates}")}</div></td></tr>'
+    )
+
+
+def equity_row(n: int, concept: str, tr: str, en: str, values: dict, label_role: str = "") -> str:
+    """A data row; ``values`` maps column number to the raw value."""
+    cells = ""
+    for col in EQUITY_COLUMNS:
+        hidden = " display-none" if col in HIDDEN_EQUITY_COLUMNS else ""
+        raw = values.get(col)
+        inner = f'<div class="gwt-Label taxonomy-label-field" title="{raw}">{raw}</div>' if raw is not None else ""
+        cells += f'<td class="taxonomy-context-value col-order-class-{col}{hidden}"><div>{inner}</div></td>'
+    return (
+        f'<tr class="{EQ}-row-{n} data-input-row presentation-enabled">'
+        f'<td class="taxonomy-field-name-cell"><div class="gwt-Label taxonomy-field-name">{concept}|{label_role}</div></td>'
+        + _title_cell(tr, en, 1)
+        + '<td class="taxonomy-footnote-cell"><div></div></td>'
+        + cells + "</tr>"
+    )
+
+
+def equity_rows() -> list[str]:
+    start = "http://www.xbrl.org/2003/role/periodStartLabel"
+    end = "http://www.xbrl.org/2003/role/periodEndLabel"
+    xd_tr, xd_en = "Yabancı Para Çevrim Farkları", "Exchange Differences on Translation"
+    header = [
+        '<tr><td colspan="3" rowspan="5"></td><td class="taxonomy-footnote-header" rowspan="5"></td></tr>',
+        "<tr>" + _dim("Özkaynaklar", "Equity [member]", "span-elem span-index-3") + _total(12, 3, 4) + "</tr>",
+        "<tr>" + _dim("Ana Ortaklığa Ait Özkaynaklar", "Equity attributable to owners of parent [member]",
+                      "span-elem span-index-3")
+        + _total(10, 3, 3)
+        + _dim("Kontrol Gücü Olmayan Paylar", "Non-controlling interests [member]", "col-index-11", rowspan=3)
+        + "</tr>",
+        "<tr>" + _dim("Ödenmiş Sermaye", "Issued Capital", "col-index-4", rowspan=2)
+        + _dim("Geri Alınmış Paylar", "Treasury Shares", "col-index-5 display-none", rowspan=2)
+        + _dim("Yeniden Sınıflandırılmayacak DKG", "OCI not reclassified", "span-elem span-index-5") + _total(7, 5, 2)
+        + _dim("Yeniden Sınıflandırılacak DKG", "OCI reclassified", "span-elem span-index-7") + _total(9, 7, 2)
+        + "</tr>",
+        "<tr>" + _dim(xd_tr, xd_en, "col-index-6", rowspan=1) + _dim(xd_tr, xd_en, "col-index-8", rowspan=1) + "</tr>",
+    ]
+
+    def block(first: int, opening: int, profit: int) -> list[str]:
+        closing = opening + profit
+        return [
+            abstract_row(EQ, first, "ifrs-full_StatementOfChangesInEquityAbstract",
+                         "Özkaynaklar Değişim Tablosu", "Statement of changes in equity", columns=9),
+            equity_row(first + 1, "ifrs-full_Equity", "Dönem Başı Bakiyeler", "Equity at beginning of period",
+                       {4: "1380", 6: "5", 7: "5", 8: "-3", 9: "-3", 10: str(opening - 20), 11: "20", 12: str(opening)},
+                       label_role=start),
+            equity_row(first + 2, "ifrs-full_ProfitLoss", "Dönem Karı", "Profit (loss)",
+                       {10: str(profit), 12: str(profit)}),
+            equity_row(first + 3, "ifrs-full_Equity", "Dönem Sonu Bakiyeler", "Equity at end of period",
+                       {4: "1380", 6: "5", 7: "5", 8: "-3", 9: "-3", 10: str(closing - 20), 11: "20", 12: str(closing)},
+                       label_role=end),
+        ]
+
+    return (
+        header
+        + [equity_context("Önceki Dönem", "Previous Period", "01.01.2025 - 30.09.2025")] + block(7, 680012, 163939)
+        + [equity_context("Cari Dönem", "Current Period", "01.01.2026 - 30.09.2026")] + block(41, 911256, 223793)
+    )
 
 
 def bank_report(nature: str = "Konsolide Olmayan") -> str:
