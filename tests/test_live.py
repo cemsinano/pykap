@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+import pandas as pd
 import pytest
 
 import pykap
@@ -53,6 +54,35 @@ def test_live_financial_statement(thyao):
     data = thyao._get_announcement(latest["disclosureIndex"])
     assert data and len(data) > 50
     assert data.get("Nakit ve Nakit Benzerleri", 0) > 0
+
+
+def test_live_financial_statements(thyao):
+    """THYAO's 2025 annual report (published 2026-03-04): a general-template filing."""
+    df = thyao.get_financial_statements(fromdate="2026-03-01", todate="2026-03-10")
+    assert set(df[["year", "term", "consolidation"]].itertuples(index=False)) == {(2025, "Yıllık", "consolidated")}
+    assert {"balance_sheet", "income_statement", "cash_flow"} <= set(df.statement)
+    assert set(df.currency) == {"TL"} and set(df.scale) == {1_000_000}
+
+    bs = df[(df.statement == "balance_sheet") & (df.column == "current")].set_index("concept")
+    assert bs.loc["ifrs-full_CashAndCashEquivalents", "value"] > 0
+    assert bs.loc["ifrs-full_Assets", "value"] == bs.loc["ifrs-full_EquityAndLiabilities", "value"]
+    assert bs["label_en"].notna().all()
+    assert set(bs.period_end) == {pd.Timestamp("2025-12-31")}
+
+    revenue = df[(df.statement == "income_statement") & (df.concept == "ifrs-full_Revenue")]
+    assert set(revenue.column) >= {"current", "prior"}
+    assert set(revenue[revenue.column == "current"].period_start) == {pd.Timestamp("2025-01-01")}
+
+
+def test_live_bank_financial_statements():
+    """AKBNK's 9-month 2026 reports (2026-10-27): consolidated and unconsolidated, TC/FC/Total."""
+    df = pykap.BISTCompany("AKBNK").get_financial_statements(fromdate="2026-10-25", todate="2026-10-30")
+    assert set(df.consolidation) == {"consolidated", "unconsolidated"}
+    assert {"balance_sheet", "off_balance_sheet", "income_statement", "cash_flow"} <= set(df.statement)
+    bs = df[(df.statement == "balance_sheet") & (df.consolidation == "consolidated") & (df.column == "current")]
+    by_breakdown = bs.pivot_table(index="line", columns="breakdown", values="value")
+    assert len(by_breakdown) > 50
+    assert ((by_breakdown.TC + by_breakdown.FC - by_breakdown.Total).abs() <= 1).all()
 
 
 def test_live_get_disclosures(thyao):

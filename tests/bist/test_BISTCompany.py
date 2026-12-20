@@ -6,8 +6,10 @@ from unittest.mock import patch
 
 import struct
 
+import pandas as pd
 import pytest
 
+from pykap.bist._statements import STATEMENT_COLUMNS
 from pykap.bist.BISTCompany import (
     BISTCompany,
     FINANCIAL_REPORT_SUBJECT,
@@ -17,6 +19,8 @@ from pykap.bist.BISTCompany import (
     _parse_financial_statement,
     _unwrap_java_byte_array,
 )
+
+from . import kap_html
 
 # Patch the module object, not a dotted string: pykap re-exports functions under
 # their module's name (pykap.get_general_info is both), and before Python 3.11
@@ -231,6 +235,95 @@ def test_get_financial_reports_keeps_newest_filing_per_period(thyao):
 
 # ---------------------------------------------------------------------------
 # Financial statement parsing (structure mirrors the live KAP pages, 2026)
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# get_financial_statements
+# ---------------------------------------------------------------------------
+
+def _disclosure(index, year=2026, term="9 Aylık", published="04.11.2026 08:00:18"):
+    return {"disclosureIndex": index, "year": year, "ruleType": term, "publishDate": published}
+
+
+def _statements(company, disclosures, pages, **kwargs):
+    """Call get_financial_statements with the disclosure list and pages mocked."""
+    with patch.object(company, 'get_historical_disclosure_list', return_value=disclosures) as hist, \
+            patch.object(company, '_get_announcement_html', side_effect=lambda i: pages[i]) as html:
+        df = company.get_financial_statements(**kwargs)
+    return df, hist, html
+
+
+def test_get_financial_statements(thyao):
+    df, hist, _ = _statements(
+        thyao, [_disclosure(1691983)], {1691983: kap_html.general_report()},
+        fromdate="2026-01-01", todate="2026-12-31",
+    )
+    assert hist.call_args.kwargs == {
+        "fromdate": "2026-01-01", "todate": "2026-12-31", "subject": FINANCIAL_REPORT_SUBJECT,
+    }
+    assert list(df.columns) == STATEMENT_COLUMNS
+    cash = df[(df.concept == "ifrs-full_CashAndCashEquivalents") & (df.column == "current")].iloc[0]
+    assert (cash.year, cash.term, cash.disclosure_index) == (2026, "9 Aylık", 1691983)
+    assert cash.publish_date == pd.Timestamp("2026-11-04 08:00:18")
+    assert (cash.value, cash.period_end) == (85290.0, pd.Timestamp("2026-09-30"))
+    assert set(df.statement) == {"balance_sheet", "income_statement", "cash_flow"}
+
+
+def test_get_financial_statements_filters_statements(thyao):
+    df, _, _ = _statements(
+        thyao, [_disclosure(1)], {1: kap_html.general_report()}, statement=["balance_sheet", "cash_flow"],
+    )
+    assert set(df.statement) == {"balance_sheet", "cash_flow"}
+
+
+def test_get_financial_statements_keeps_newest_filing_per_period(thyao):
+    """A correction for the same period and consolidation replaces the older filing."""
+    disclosures = [_disclosure(2), _disclosure(1), _disclosure(0, year=2025, term="Yıllık")]
+    pages = {
+        2: kap_html.general_report(cash="2"),
+        1: kap_html.general_report(cash="1"),
+        0: kap_html.general_report(cash="0"),
+    }
+    df, _, html = _statements(thyao, disclosures, pages)
+    cash = df[(df.concept == "ifrs-full_CashAndCashEquivalents") & (df.column == "current")]
+    assert cash[["disclosure_index", "value"]].values.tolist() == [[2, 2.0], [0, 0.0]]
+    assert html.call_count == 3
+
+
+def test_get_financial_statements_keeps_both_consolidations(thyao):
+    """Banks file consolidated and unconsolidated reports for the same period."""
+    disclosures = [_disclosure(2), _disclosure(1)]
+    pages = {2: kap_html.bank_report("Konsolide Olmayan"), 1: kap_html.bank_report("Konsolide")}
+    df, _, _ = _statements(thyao, disclosures, pages)
+    assert df.groupby("consolidation").disclosure_index.unique().to_dict() == {
+        "consolidated": [1], "unconsolidated": [2],
+    }
+    only, _, _ = _statements(thyao, disclosures, pages, consolidated=True)
+    assert set(only.consolidation) == {"consolidated"}
+    solo, _, _ = _statements(thyao, disclosures, pages, consolidated=False)
+    assert set(solo.consolidation) == {"unconsolidated"}
+
+
+def test_get_financial_statements_skips_pages_without_tables(thyao):
+    df, _, _ = _statements(thyao, [_disclosure(1)], {1: "<html><body>PDF only</body></html>"})
+    assert df.empty
+    assert list(df.columns) == STATEMENT_COLUMNS
+
+
+def test_get_financial_statements_rejects_unknown_statement(thyao, kap):
+    with pytest.raises(ValueError, match="Unknown statement"):
+        thyao.get_financial_statements(statement="balance sheet")
+    kap.request.assert_not_called()
+
+
+def test_get_announcement_html_fetches_bildirim_page(thyao, kap, make_response):
+    kap.request.return_value = make_response(text="<html></html>")
+    assert thyao._get_announcement_html(1691983) == "<html></html>"
+    assert kap.request.call_args[0] == ('GET', 'https://www.kap.org.tr/tr/Bildirim/1691983')
+
+
+# ---------------------------------------------------------------------------
+# get_financial_reports parsing (flat dict, pykap <= 0.3 format)
 # ---------------------------------------------------------------------------
 
 def _row(role, label, current, prior="", enabled=True, raw=True):
