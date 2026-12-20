@@ -15,7 +15,6 @@ from pykap.bist.BISTCompany import (
     FINANCIAL_REPORT_SUBJECT,
     OPERATING_REVIEW_SUBJECT,
     _date_windows,
-    _find_pdf_attachment,
     _parse_financial_statement,
     _unwrap_java_byte_array,
 )
@@ -26,6 +25,7 @@ from . import kap_html
 # their module's name (pykap.get_general_info is both), and before Python 3.11
 # mock.patch('pykap.get_general_info.x') resolves to the function, not the module.
 bc_module = importlib.import_module('pykap.bist.BISTCompany')
+disclosures_module = importlib.import_module('pykap.disclosures')
 
 MOCK_GENERAL_INFO = {
     'ticker': 'THYAO',
@@ -125,9 +125,7 @@ def test_get_historical_disclosure_list(thyao, kap, make_response):
 def test_default_window_is_last_365_days_evaluated_per_call(thyao, kap, make_response):
     """Defaults must be computed at call time, not frozen at import time."""
     kap.request.return_value = make_response([])
-    with patch.object(bc_module, 'date') as mock_date:
-        mock_date.today.return_value = date(2030, 6, 15)
-        mock_date.fromisoformat = date.fromisoformat
+    with patch.object(disclosures_module, '_today', return_value=date(2030, 6, 15)):
         thyao.get_historical_disclosure_list()
     body = _sent_json(kap)
     assert (body['fromDate'], body['toDate']) == ('2029-06-15', '2030-06-15')
@@ -440,38 +438,30 @@ def test_get_announcement_fetches_bildirim_page(thyao, kap, make_response):
 # Operating review PDFs
 # ---------------------------------------------------------------------------
 
-ATTACHMENT_PAGE = (
-    '<html><body>'
-    '<a href="/tr/sirket-bilgileri/ozet/abc123">THYAO</a>'
-    '<a class="block pl-6" href="https://www.kap.org.tr/tr/api/file/download/4028aaa">Ek.xlsx</a>'
-    '<a class="block pl-6" href="https://www.kap.org.tr/tr/api/file/download/4028bbb">Faaliyet Raporu.pdf</a>'
-    '</body></html>'
-)
+def _detail(attachments):
+    """An attachment-detail response (the JSON KAP serves for one disclosure)."""
+    return [{"disclosure": {"disclosureBasic": {"disclosureIndex": 7}}, "disclosureBody": [], "attachments": attachments}]
 
 
-def test_find_pdf_attachment_prefers_pdf_links():
-    assert _find_pdf_attachment(ATTACHMENT_PAGE) == 'https://www.kap.org.tr/tr/api/file/download/4028bbb'
-
-
-def test_find_pdf_attachment_resolves_relative_links():
-    html = '<a href="/tr/api/file/download/4028ccc">x.pdf</a>'
-    assert _find_pdf_attachment(html) == 'https://www.kap.org.tr/tr/api/file/download/4028ccc'
-
-
-def test_find_pdf_attachment_none_when_absent():
-    assert _find_pdf_attachment('<html><a href="/tr/foo">x</a></html>') is None
+OPERATING_REVIEW_DETAIL = _detail([
+    {"objId": "4028aaa", "fileName": "Ek.xlsx", "fileExtension": "xlsx"},
+    {"objId": "4028bbb", "fileName": "Faaliyet Raporu.pdf", "fileExtension": "pdf"},
+])
 
 
 def test_save_operating_review_writes_pdfs(thyao, kap, make_response, tmp_path):
     disclosures = [{'disclosureIndex': 7, 'year': 2026, 'ruleType': '9 Aylık'}]
     kap.request.side_effect = [
-        make_response(text=ATTACHMENT_PAGE),
+        make_response(OPERATING_REVIEW_DETAIL),
         make_response(headers={'Content-Type': 'application/pdf'}, content=b'%PDF-1.7 test'),
     ]
     with patch.object(thyao, 'get_historical_disclosure_list', return_value=disclosures) as hist:
         result = thyao.save_operating_review(output_dir=tmp_path / "reports")
 
     assert hist.call_args.kwargs['subject'] == OPERATING_REVIEW_SUBJECT
+    detail_call, file_call = kap.request.call_args_list
+    assert detail_call[0][1] == 'https://www.kap.org.tr/tr/api/notification/attachment-detail/7'
+    assert file_call[0][1] == 'https://www.kap.org.tr/tr/api/file/download/4028bbb'  # the PDF, not the xlsx
     saved = tmp_path / "reports" / "TürkHavaYolları_20269Aylık.pdf"
     assert saved.read_bytes() == b'%PDF-1.7 test'
     assert result['20269Aylık']['filename'] == str(saved)
@@ -497,7 +487,7 @@ def test_unwrap_java_byte_array_passes_through_plain_bytes():
 def test_save_operating_review_unwraps_kap_attachments(thyao, kap, make_response, tmp_path):
     disclosures = [{'disclosureIndex': 7, 'year': 2026, 'ruleType': '9 Aylık'}]
     kap.request.side_effect = [
-        make_response(text=ATTACHMENT_PAGE),
+        make_response(OPERATING_REVIEW_DETAIL),
         make_response(headers={'Content-Type': 'application/pdf'}, content=_java_byte_array(b'%PDF-1.7 real')),
     ]
     with patch.object(thyao, 'get_historical_disclosure_list', return_value=disclosures):
@@ -509,7 +499,7 @@ def test_save_operating_review_unwraps_kap_attachments(thyao, kap, make_response
 def test_save_operating_review_skips_non_pdf(thyao, kap, make_response, tmp_path):
     disclosures = [{'disclosureIndex': 7, 'year': 2026, 'ruleType': 'Yıllık'}]
     kap.request.side_effect = [
-        make_response(text=ATTACHMENT_PAGE),
+        make_response(OPERATING_REVIEW_DETAIL),
         make_response(headers={'Content-Type': 'application/pdf'}, content=b'<html>error</html>'),
     ]
     with patch.object(thyao, 'get_historical_disclosure_list', return_value=disclosures):
@@ -520,10 +510,11 @@ def test_save_operating_review_skips_non_pdf(thyao, kap, make_response, tmp_path
 
 def test_save_operating_review_skips_missing_attachment(thyao, kap, make_response, tmp_path):
     disclosures = [{'disclosureIndex': 7, 'year': 2026, 'ruleType': 'Yıllık'}]
-    kap.request.return_value = make_response(text='<html></html>')
+    kap.request.return_value = make_response(_detail([{"objId": "4028aaa", "fileName": "Ek.xlsx", "fileExtension": "xlsx"}]))
     with patch.object(thyao, 'get_historical_disclosure_list', return_value=disclosures):
         result = thyao.save_operating_review(output_dir=tmp_path)
     assert result['2026Yıllık']['filename'] is None
+    assert kap.request.call_count == 1  # no PDF, so nothing downloaded
     assert list(tmp_path.iterdir()) == []
 
 

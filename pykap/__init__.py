@@ -2,6 +2,7 @@
 from ._version import __version__
 from .exceptions import KAPRequestError
 from .bist import *
+from .disclosures import *
 from .investment_funds import *
 from .get_bist_companies import *
 from .get_general_info import *

@@ -110,3 +110,36 @@ def test_live_operating_review_pdf(thyao, tmp_path):
     assert files
     with open(files[0], "rb") as f:
         assert f.read(4) == b"%PDF"
+
+
+def test_live_market_wide_disclosure_list():
+    # Five busy days: more than KAP's 2000-per-query limit, so pykap must page.
+    items = pykap.get_disclosure_list("2026-12-14", "2026-12-18")
+    indexes = [d["disclosureIndex"] for d in items]
+    assert len(items) > 2000
+    assert len(set(indexes)) == len(indexes)
+    days = {d["publishDate"][:10] for d in items}
+    assert days == {f"{day}.12.2026" for day in range(14, 19)}
+    assert len({d["kapTitle"] for d in items}) > 100  # many companies, not one
+    assert {d["disclosureClass"] for d in pykap.get_disclosure_list("2026-12-18", "2026-12-18", "DKB")} == {"DKB"}
+
+
+def test_live_get_disclosure():
+    d = pykap.get_disclosure(1713960)  # a material event disclosure with two PDFs
+    assert d["stockCode"] and d["publishDate"] == "18.12.2026 22:54:24"
+    assert "yönetim kurulu" in d["text"].lower()
+    assert "board" in d["text_en"].lower()
+    assert len(d["attachments"]) == 2
+    assert all(a["fileExtension"] == "pdf" for a in d["attachments"])
+
+    fr = pykap.get_disclosure(1691983)  # THYAO's 9M 2026 financial report
+    assert fr["text"] is None
+    assert "financial-table" in fr["html"]
+
+
+def test_live_download_attachments(tmp_path):
+    paths = pykap.download_attachments(1713960, tmp_path)
+    assert len(paths) == 2
+    for path in paths:
+        with open(path, "rb") as f:
+            assert f.read(5) == b"%PDF-"
