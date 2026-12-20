@@ -1,24 +1,9 @@
 from __future__ import annotations
 
-from unittest.mock import patch, MagicMock
-
 import requests
 import pytest
 
 from pykap.search_companies import search_companies
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _make_response(json_data, status_code=200):
-    """Build a mock requests.Response-like object."""
-    mock = MagicMock()
-    mock.json.return_value = json_data
-    mock.status_code = status_code
-    mock.raise_for_status = MagicMock()
-    return mock
 
 
 _SAMPLE_API_RESPONSE = [
@@ -65,10 +50,10 @@ _FUND_API_RESPONSE = [
 # Tests
 # ---------------------------------------------------------------------------
 
-def test_search_companies_returns_filtered_list():
+def test_search_companies_returns_filtered_list(kap, make_response):
     """Should return a list of company dicts (searchType == 'C') with correct keys."""
-    with patch("pykap.search_companies.requests.post", return_value=_make_response(_SAMPLE_API_RESPONSE)):
-        result = search_companies("THYAO")
+    kap.request.return_value = make_response(_SAMPLE_API_RESPONSE)
+    result = search_companies("THYAO")
 
     assert isinstance(result, list)
     assert len(result) == 1
@@ -78,51 +63,48 @@ def test_search_companies_returns_filtered_list():
     assert company["company_id"] == "4028e4a140f2ed720140f376bebb01a7"
 
 
-def test_search_companies_ticker_is_uppercased():
+def test_search_companies_ticker_is_uppercased(kap, make_response):
     """Ticker should always be returned in uppercase regardless of API casing."""
-    with patch("pykap.search_companies.requests.post", return_value=_make_response(_SAMPLE_API_RESPONSE)):
-        result = search_companies("thyao")
+    kap.request.return_value = make_response(_SAMPLE_API_RESPONSE)
+    result = search_companies("thyao")
 
     assert result[0]["ticker"] == "THYAO"
 
 
-def test_search_companies_filters_out_funds():
+def test_search_companies_filters_out_funds(kap, make_response):
     """Results with searchType != 'C' (e.g. funds) should be excluded."""
-    with patch("pykap.search_companies.requests.post", return_value=_make_response(_FUND_API_RESPONSE)):
-        result = search_companies("sfnd")
+    kap.request.return_value = make_response(_FUND_API_RESPONSE)
+    result = search_companies("sfnd")
 
     assert result == []
 
 
-def test_search_companies_empty_results():
+def test_search_companies_empty_results(kap, make_response):
     """Should return an empty list when companyOrFunds has no results."""
     empty_response = [
         {"category": "combined", "results": []},
         {"category": "subjects", "results": []},
         {"category": "companyOrFunds", "results": []},
     ]
-    with patch("pykap.search_companies.requests.post", return_value=_make_response(empty_response)):
-        result = search_companies("XYZNOTFOUND")
+    kap.request.return_value = make_response(empty_response)
+    result = search_companies("XYZNOTFOUND")
 
     assert result == []
 
 
-def test_search_companies_missing_category_returns_empty():
+def test_search_companies_missing_category_returns_empty(kap, make_response):
     """If the companyOrFunds category is absent from the response, return empty list."""
     sparse_response = [
         {"category": "combined", "results": []},
     ]
-    with patch("pykap.search_companies.requests.post", return_value=_make_response(sparse_response)):
-        result = search_companies("anything")
+    kap.request.return_value = make_response(sparse_response)
+    result = search_companies("anything")
 
     assert result == []
 
 
-def test_search_companies_network_failure_raises_connection_error():
+def test_search_companies_network_failure_raises_connection_error(kap, make_response):
     """A requests.RequestException should be re-raised as ConnectionError."""
-    with patch(
-        "pykap.search_companies.requests.post",
-        side_effect=requests.RequestException("timeout"),
-    ):
-        with pytest.raises(ConnectionError, match="Failed to reach KAP search API"):
-            search_companies("THYAO")
+    kap.request.side_effect = requests.RequestException("timeout")
+    with pytest.raises(ConnectionError, match="Failed to reach KAP search API"):
+        search_companies("THYAO")

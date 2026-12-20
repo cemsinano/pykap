@@ -1,0 +1,48 @@
+name: Live KAP check
+
+# KAP changes its website from time to time. The offline tests mock KAP, so
+# they cannot notice; this job runs the smoke tests against the real site
+# every week and opens (or updates) an issue when they fail.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"   # Mondays 06:00 UTC (09:00 Istanbul)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Run tests against kap.org.tr
+        run: python -m pytest tests/test_live.py --live -v 2>&1 | tee live-report.txt; exit ${PIPESTATUS[0]}
+      - name: Open or update an issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Live KAP check failing"
+          {
+            echo "The weekly check against kap.org.tr failed: $RUN_URL"
+            echo
+            echo '```'
+            grep -E "^(FAILED|ERROR)|Error|assert" live-report.txt | head -40 || true
+            echo '```'
+          } > body.md
+          number=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh issue create --title "$title" --body-file body.md
+          fi

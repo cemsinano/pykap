@@ -1,0 +1,68 @@
+"""Smoke tests against the real KAP website.
+
+Skipped by default. Run with ``pytest --live``. These catch the failure the
+mocked tests cannot: KAP changing its site or API underneath pykap.
+"""
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+import pytest
+
+import pykap
+
+pytestmark = pytest.mark.live
+
+
+@pytest.fixture(scope="module")
+def thyao():
+    return pykap.BISTCompany("THYAO")
+
+
+def test_live_company_list():
+    companies = pykap.get_bist_companies(online=True, output_format="dict")
+    tickers = {c["ticker"] for c in companies}
+    assert len(companies) > 500
+    assert {"THYAO", "AKBNK", "AEFES", "GARAN"} <= tickers
+    assert all(c["company_id"] for c in companies)
+
+
+def test_live_search():
+    assert any(r["ticker"] == "THYAO" for r in pykap.search_companies("Türk Hava"))
+
+
+def test_live_disclosure_subjects():
+    assert pykap.get_disclosure_subjects("FR")
+
+
+def test_live_expected_disclosures(thyao):
+    assert isinstance(thyao.get_expected_disclosure_list(), list)
+
+
+def test_live_historical_multi_year(thyao):
+    """Exercises the >365-day chunking against the real API."""
+    today = date.today()
+    disclosures = thyao.get_historical_disclosure_list(fromdate=today - timedelta(days=3 * 365), todate=today)
+    years = {d["year"] for d in disclosures}
+    assert len(disclosures) >= 8  # quarterly reports over three years
+    assert len(years) >= 3
+
+
+def test_live_financial_statement(thyao):
+    latest = thyao.get_historical_disclosure_list()[0]
+    data = thyao._get_announcement(latest["disclosureIndex"])
+    assert data and len(data) > 50
+    assert data.get("Nakit ve Nakit Benzerleri", 0) > 0
+
+
+def test_live_get_disclosures(thyao):
+    assert thyao.get_disclosures("FAR")
+
+
+def test_live_operating_review_pdf(thyao, tmp_path):
+    today = date.today()
+    result = thyao.save_operating_review(output_dir=tmp_path, fromdate=today - timedelta(days=200), todate=today)
+    files = [r["filename"] for r in result.values() if r["filename"]]
+    assert files
+    with open(files[0], "rb") as f:
+        assert f.read(4) == b"%PDF"
