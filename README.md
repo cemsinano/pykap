@@ -26,6 +26,8 @@ pip install pykap
 - Financial statements as a pandas table, with Turkish and English labels,
   current and prior periods, and units, for as many years as you need
 - Download operating review PDFs
+- Investment funds: about 3,500 active and 1,000 liquidated funds, with each fund's
+  details (ISIN, founder, managers, benchmark, fees), documents and disclosures
 
 ---
 
@@ -79,10 +81,15 @@ info = pykap.get_general_info(tick='AKBNK')   # case-insensitive
 ```python
 import pykap
 
-# disclosure_class: 'FR' (financial), 'ODA' (material events), 'DG' (other)
+# disclosure_class: 'FR' (financial), 'ODA' (material events), 'DG' (other), 'DKB' (regulatory)
 subjects = pykap.get_disclosure_subjects('FR')
-# [{'disclosureClass': 'FR', 'subject': 'Finansal Rapor', 'subjectOid': '...'}, ...]
+# [{'disclosureClass': 'FR', 'subject': 'Faaliyet Raporu', 'subjectOid': '...'}, ...]
+
+fund_subjects = pykap.get_disclosure_subjects('DG', funds=True)   # investment funds' subjects
 ```
+
+Companies and funds have separate subjects with different OIDs. Up to 0.4.1,
+`get_disclosure_subjects()` returned the fund list by mistake.
 
 ---
 
@@ -133,13 +140,87 @@ d['attachments']
 
 pykap.download_attachments(1713960, 'downloads')
 # ['downloads/Sn_Orhan_Dağlıoğlugil_bağımsızlık_beyanı.pdf', 'downloads/Sn_Orhan_Dağlıoğlugil_özgeçmişi.pdf']
+
+pykap.download_file(d['attachments'][0]['url'], 'statement.pdf')   # one file
 ```
+
+KAP serves its files wrapped in Java serialization, even when it labels them as
+PDF, so fetching a `url` yourself gives a damaged file. `download_file` and
+`download_attachments` remove the wrapper.
 
 `text` and `text_en` hold the announcement's prose in Turkish and English, or
 `None` when the form has none, as with financial reports and tabular forms like
 share buyback notices. `html` has the full body for those. Note that KAP names
 some fields differently here than in the lists: `stockCode` and `companyTitle`
 instead of `stockCodes` and `kapTitle`.
+
+---
+
+### Investment funds
+
+```python
+import pykap
+
+pykap.get_fund_list('BYF')          # one type, or None for all; include_liquidated=True for closed funds
+# [{'code': 'APGLD', 'name': 'AK PORTFÖY ALTIN KATILIM BORSA YATIRIM FONU', 'fund_type': 'BYF',
+#   'founder': 'AK PORTFÖY YÖNETİMİ A.Ş.', 'founder_id': '...', 'fund_id': '...', 'active': True,
+#   'summary_page': 'https://www.kap.org.tr/tr/fon-bilgileri/ozet/...'}, ...]
+
+pykap.FUND_TYPES
+# {'YF': 'Mutual Funds', 'EYF': 'Pension Funds', 'OKS': 'Auto-Enrolment System Pension Funds',
+#  'BYF': 'ETFs', 'YYF': 'Foreign Funds', 'GMF': 'Real Estate Investment Funds',
+#  'GSF': 'Venture Capital Investment Funds', ...}
+```
+
+#### One fund
+
+```python
+fund = pykap.Fund('AFT')     # by code, active or liquidated
+fund.name, fund.fund_type, fund.founder, fund.active
+# ('AK PORTFÖY YENİ TEKNOLOJİLER YABANCI HİSSE SENEDİ FONU', 'YF', 'AK PORTFÖY YÖNETİMİ A.Ş.', True)
+
+info = fund.get_info()       # lang='tr' for Turkish field names
+info['ISIN Code']
+# 'TRYAKBK00144'
+info['Fund Benchmark']
+# [{'karsilastirmaOlcutu': 'MSCI USA Tech 125 Index (MXUSTECN Index)', 'karsilastirmaOlcutununOrani': '100', ...}]
+info['Public Offering Date of Fund']
+# [{'ihracSiraNumarasi': '1', 'halkaArzTarihleri': datetime.date(2010, 1, 25)}]
+
+fund.get_documents()
+# [{'document': 'prospectus', 'fileName': 'AFT izahnamesi 23022026.pdf', 'fileExtension': 'pdf',
+#   'disclosureIndex': 1560160, 'url': 'https://www.kap.org.tr/tr/api/file/download/...'}, ...]
+pykap.download_file(fund.get_documents()[0]['url'], 'AFT_prospectus.pdf')
+
+fund.get_disclosure_list('2026-01-01', subject='portfolio report')   # default: the last 365 days
+# [{'disclosureIndex': 1705476, 'publishDate': '02.12.2026 17:05:32', 'fundCode': 'AFT',
+#   'subject': 'Portföy Dağılım Raporu', 'attachmentCount': 1, ...}, ...]
+```
+
+`get_info()` gives the fund's continuous disclosure form, with English field
+names. Which fields it has depends on the fund type, and the values are as KAP
+has them, mostly in Turkish. Dates become `datetime.date`, HTML becomes text,
+and empty fields become `None`. Tables, such as fund managers, fees and
+benchmarks, are lists of dicts with KAP's own field names.
+
+Documents are the prospectus, bylaws, umbrella fund bylaws, investor
+information form, introductory form and issue document, whichever the fund
+has. The monthly portfolio reports (`subject='portfolio report'`) are PDF
+attachments: pass a `disclosureIndex` to `pykap.download_attachments`.
+
+#### All fund disclosures
+
+```python
+pykap.get_fund_disclosure_list()                                     # today, every fund
+pykap.get_fund_disclosure_list('2026-12-01', fund_type='BYF')         # ETFs since 1 Dec
+pykap.get_fund_disclosure_list('2026-01-01', funds=['AFT', 'TTE'], subject='portfolio report')
+```
+
+This works like [`get_disclosure_list`](#all-disclosures-on-kap): any range,
+newest first, with KAP's 365-day and 2,000-result limits handled. Fund
+disclosures are a separate feed from companies' disclosures, with their own
+subjects: see `get_disclosure_subjects(..., funds=True)`. `get_disclosure()`
+reads them like any other disclosure.
 
 ---
 

@@ -282,3 +282,45 @@ def test_today_is_the_date_in_istanbul():
 
     with patch.object(disclosures_module, "datetime", Clock):
         assert REAL_TODAY() == date(2026, 12, 19)
+
+
+# A text block as KAP renders some of them: its editor's dialogs and shortcut
+# list left in the cell, next to the value (fund disclosure 1704954, 2026-12).
+EDITOR_CELL = (
+    '<td class="taxonomy-context-value-summernote multi-language-content content-{lang}">'
+    '<div><div class="modal"><h4>Resim ekle</h4><p>Ctrl + Z Geri al</p><p>Summernote 0.6.16</p></div>'
+    '<div><div class="text-block-value">{text}</div></div></div></td>'
+)
+EDITOR_BODY = (
+    '<table><tr><td class="report-lang-header col-index-3 content-tr">Türkçe</td>'
+    '<td class="report-lang-header col-index-4 content-en">İngilizce English</td></tr>'
+    '<tr><td class="taxonomy-field-name-cell"><div class="taxonomy-field-name">oda_ExplanationTextBlock|</div></td>'
+    + EDITOR_CELL.format(lang="tr", text="Fon'a İlişkin Kasım Ayı Portföy Dağılım Raporu ektedir.")
+    + EDITOR_CELL.format(lang="en", text="")
+    + "</tr></table>"
+)
+
+
+def test_get_disclosure_ignores_editor_markup(kap, make_response):
+    kap.request.return_value = make_response(_detail(body=(EDITOR_BODY,)))
+    d = pykap.get_disclosure(1704954)
+    assert d["text"] == "Fon'a İlişkin Kasım Ayı Portföy Dağılım Raporu ektedir."
+    assert d["text_en"] is None
+
+
+def test_download_file(kap, make_response, tmp_path):
+    kap.request.return_value = make_response(content=_java_byte_array(b"%PDF file"))
+    url = "https://www.kap.org.tr/tr/api/file/download/4028328ca1fcb99301a28ab397e30199"
+    assert pykap.download_file(url) == b"%PDF file"
+    assert kap.request.call_args[0] == ("GET", url)
+
+    saved = pykap.download_file("33E83438AC03023CE0530A4A622B5826", tmp_path / "docs" / "kid.pdf")
+    assert saved == str(tmp_path / "docs" / "kid.pdf")
+    assert open(saved, "rb").read() == b"%PDF file"
+    assert kap.request.call_args[0][1].endswith("/tr/api/file/download/33E83438AC03023CE0530A4A622B5826")
+
+
+def test_download_file_rejects_other_urls(kap):
+    with pytest.raises(ValueError, match="Not a KAP file"):
+        pykap.download_file("https://example.com/report.pdf")
+    kap.request.assert_not_called()

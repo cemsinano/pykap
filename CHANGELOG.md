@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.2 — 2026-12-20
+
+### Added
+- Investment funds, in `pykap.investment_funds`:
+  - `get_fund_list()` lists KAP's funds (about 3,500 active, 1,000
+    liquidated), by type (`FUND_TYPES`: mutual, pension, ETF, real estate,
+    venture capital, ...).
+  - `Fund(code)` looks a fund up by code. It has `get_disclosure_list()`,
+    `get_info()` (the fund's continuous disclosure form: ISIN, founder,
+    managers, custodian, auditor, benchmark, fees, risk indicator, ...) and
+    `get_documents()` (prospectus, bylaws, information forms).
+  - `get_fund_disclosure_list()` is the fund disclosure feed, filtered by
+    fund type, funds, class or subject. `subject="portfolio report"`
+    selects the monthly portfolio reports.
+- `pykap.download_file()` downloads one KAP file from its URL or ID. KAP
+  wraps files in Java serialization, so fetching an attachment's `url`
+  directly gives a damaged file; this removes the wrapper.
+- `get_disclosure_subjects(..., funds=True)` lists fund subjects, and
+  `'DKB'` works as a class there too.
+
+### Fixed
+- `get_disclosure_subjects()` returned investment funds' subjects, not
+  companies'. Its OIDs found nothing in company queries. It now asks KAP
+  for the company list.
+- `get_disclosure()`'s `text` could include the leftover markup of KAP's
+  text editor ("Resim ekle", keyboard shortcuts). Only the text is kept now.
+
 ## 0.4.1 — 2026-12-19
 
 ### Added
