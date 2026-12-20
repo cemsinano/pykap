@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-19
 
 ### Added
 - `BISTCompany.get_financial_statements()` returns financial statements as a
